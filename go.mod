@@ -25,3 +25,5 @@ require (
 	github.com/puzpuzpuz/xsync/v4 v4.5.0 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
 )
+
+replace github.com/xtaci/kcp-go/v5 => ./third_party/kcp-go
