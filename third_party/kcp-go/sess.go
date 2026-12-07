@@ -466,7 +466,9 @@ func (s *UDPSession) writeBuffersLocked(v [][]byte) (int, bool) {
 		// put the packets on wire immediately if the inflight window is full
 		// or if write delay is disabled (no merging of outgoing bytes),
 		// so we do not have to wait for the periodic update to uncork.
-		s.kcp.flush(IKCP_FLUSH_FULL)
+		// paqet patch: incremental, so a Write does not walk the whole
+		// send window; the periodic update still runs the full flush.
+		s.kcp.flush(IKCP_FLUSH_INCREMENTAL)
 	}
 	return n, true
 }

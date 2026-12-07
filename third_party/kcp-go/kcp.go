@@ -74,6 +74,16 @@ type FlushType int8
 const (
 	IKCP_FLUSH_ACKONLY FlushType = 1 << iota
 	IKCP_FLUSH_FULL
+	// IKCP_FLUSH_INCREMENTAL is the event-driven flush used on ACK arrival and
+	// on Write. It sends pending ACKs and probes, admits new segments into the
+	// window and transmits only those, and fast-retransmits only the segments
+	// that parse_fastack marked. It never walks the whole send window: RTO
+	// expiry is left to the periodic IKCP_FLUSH_FULL.
+	//
+	// paqet patch: upstream ran IKCP_FLUSH_FULL on every ACK that advanced
+	// una or crossed the fast-retransmit threshold, which costs O(window)
+	// per ACK and dominated CPU with large windows.
+	IKCP_FLUSH_INCREMENTAL
 )
 
 type KCPLogType int32
@@ -273,6 +283,11 @@ type KCP struct {
 	rcv_buf   *segmentHeap         // receive buffer: out-of-order segments awaiting reordering
 
 	acklist []ackItem // pending ACKs to be flushed
+
+	// fastlist holds sequence numbers whose fastack counter reached the
+	// fast-retransmit threshold (or became non-zero, for early retransmit)
+	// since the last flush. IKCP_FLUSH_INCREMENTAL revisits only these.
+	fastlist []uint32
 
 	buffer []byte          // pre-allocated encoding buffer for flush()
 	output output_callback // callback to write data to the underlying transport
@@ -528,24 +543,41 @@ func (kcp *KCP) parse_ack(sn uint32) {
 		return
 	}
 
-	for ri := 0; ri < kcp.snd_buf.Len(); ri++ {
-		seg := kcp.snd_buf.At(ri)
-		if sn == seg.sn {
-			// Mark it acknowledged and recycle its data, but leave the slot
-			// until `una` advances. This avoids shifting later segments in the
-			// ring buffer.
-			seg.acked = 1
-			kcp.recycleSegment(seg)
-			break
-		}
-		if _itimediff(sn, seg.sn) < 0 {
-			break
-		}
+	// snd_buf holds consecutive sequence numbers starting at its head, so the
+	// segment can be indexed directly instead of searched for.
+	if seg := kcp.sndBufSeg(sn); seg != nil && seg.acked == 0 {
+		// Mark it acknowledged and recycle its data, but leave the slot
+		// until `una` advances. This avoids shifting later segments in the
+		// ring buffer.
+		seg.acked = 1
+		kcp.recycleSegment(seg)
 	}
 }
 
-// parse_fastack increments the fast-ack counter for segments with sn < the given sn.
-// Returns 1 if any segment's fastack counter has reached the fast retransmit threshold.
+// sndBufSeg returns the in-flight segment with sequence number sn, or nil.
+// snd_buf always holds consecutive sequence numbers: segments enter at the
+// tail with snd_nxt++ and leave only from the head (parse_una).
+func (kcp *KCP) sndBufSeg(sn uint32) *segment {
+	head, ok := kcp.snd_buf.Peek()
+	if !ok {
+		return nil
+	}
+	idx := _itimediff(sn, head.sn)
+	if idx < 0 || int(idx) >= kcp.snd_buf.Len() {
+		return nil
+	}
+	seg := kcp.snd_buf.At(int(idx))
+	if seg.sn != sn {
+		return nil // invariant broken; never index the wrong segment
+	}
+	return seg
+}
+
+// parse_fastack increments the fast-ack counter for unacknowledged segments
+// with sn < the given sn that were sent no later than the acknowledged one.
+// It returns 1 if any segment reached the fast-retransmit threshold, or got
+// its first fast-ack (an early-retransmit candidate), and records those
+// sequence numbers in fastlist for IKCP_FLUSH_INCREMENTAL.
 func (kcp *KCP) parse_fastack(sn, ts uint32) int {
 	shouldFastAck := 0
 	if _itimediff(sn, kcp.snd_una) < 0 || _itimediff(sn, kcp.snd_nxt) >= 0 {
@@ -554,15 +586,18 @@ func (kcp *KCP) parse_fastack(sn, ts uint32) int {
 
 	for ri := 0; ri < kcp.snd_buf.Len(); ri++ {
 		seg := kcp.snd_buf.At(ri)
-		if _itimediff(sn, seg.sn) < 0 {
+		if _itimediff(sn, seg.sn) <= 0 {
 			break
-		} else if sn != seg.sn && _itimediff(seg.ts, ts) <= 0 {
-			if seg.fastack != 0xFFFFFFFF {
-				seg.fastack++
-				if seg.fastack >= uint32(kcp.fastresend) {
-					shouldFastAck = 1
-				}
-			}
+		}
+		// Acknowledged segments never need a retransmit; upstream counted
+		// them too, which kept triggering full flushes for no work.
+		if seg.acked == 1 || seg.fastack == 0xFFFFFFFF || _itimediff(seg.ts, ts) > 0 {
+			continue
+		}
+		seg.fastack++
+		if (kcp.fastresend > 0 && seg.fastack == uint32(kcp.fastresend)) || seg.fastack == 1 {
+			kcp.fastlist = append(kcp.fastlist, seg.sn)
+			shouldFastAck = 1
 		}
 	}
 
@@ -768,7 +803,10 @@ func (kcp *KCP) Input(data []byte, pktType PacketType, ackNoDelay bool) int {
 		// Flush immediately. In previous implementations, we only
 		// send out fastacks when interval timeouts, so the resending packets
 		// have to wait until then. Now, we try to flush as soon as we can.
-		kcp.flush(IKCP_FLUSH_FULL)
+		//
+		// paqet patch: incremental, so the cost per ACK does not grow with
+		// the window. RTO expiry is handled by the periodic full flush.
+		kcp.flush(IKCP_FLUSH_INCREMENTAL)
 	} else if len(kcp.acklist) >= int(kcp.mtu/IKCP_OVERHEAD) { // clocking
 		// This threshold serves as a clock for low-latency networks, where
 		// latency is below the flush interval. Otherwise, the peer would wait
@@ -813,7 +851,7 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 	var outSegs uint64
 
 	// --- Phase 1: Flush pending ACKs ---
-	if flushType == IKCP_FLUSH_ACKONLY || flushType == IKCP_FLUSH_FULL {
+	if flushType == IKCP_FLUSH_ACKONLY || flushType == IKCP_FLUSH_FULL || flushType == IKCP_FLUSH_INCREMENTAL {
 		for i, ack := range kcp.acklist {
 			ptr = kcp.makeSpace(buffer, ptr, IKCP_OVERHEAD)
 			// filter jitters caused by bufferbloat
@@ -913,13 +951,21 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 	// Determines which segments need (re)transmission:
 	// - Initial transmit (xmit == 0)
 	// - Fast retransmit (fastack >= fastresend threshold)
-	// - Early retransmit (fastack > 0, no new segments queued)
-	// - RTO-based retransmit (current >= resendts)
+	// - Early retransmit (fastack > 0 while the sender is application-limited)
+	// - RTO-based retransmit (current >= resendts), IKCP_FLUSH_FULL only
 	current := currentMs()
 	var change, lostSegs, fastRetransSegs, earlyRetransSegs uint64
 	nextUpdate = kcp.interval
 
-	if flushType == IKCP_FLUSH_FULL {
+	// Early retransmit exists to recover tail losses when no further data
+	// will produce the duplicate ACKs that fast retransmit needs. paqet
+	// patch: upstream also fired it whenever the window was full (no new
+	// segments admitted), which turned any reordering into a spurious
+	// retransmit. Require that the send queue is drained as well.
+	appLimited := newSegsCount == 0 && kcp.snd_queue.Len() == 0
+
+	switch flushType {
+	case IKCP_FLUSH_FULL:
 		for ri := 0; ri < kcp.snd_buf.Len(); ri++ {
 			segment := kcp.snd_buf.At(ri)
 			needsend := false
@@ -937,7 +983,7 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 				segment.resendts = current + segment.rto
 				change++
 				fastRetransSegs++
-			} else if segment.fastack > 0 && segment.fastack != 0xFFFFFFFF && newSegsCount == 0 { // early retransmit
+			} else if segment.fastack > 0 && segment.fastack != 0xFFFFFFFF && appLimited { // early retransmit
 				needsend = true
 				segment.fastack = 0xFFFFFFFF
 				segment.rto = kcp.rx_rto
@@ -958,25 +1004,8 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 
 			if needsend {
 				current = currentMs()
-				segment.xmit++
-				segment.ts = current
-				segment.wnd = seg.wnd
-				segment.una = seg.una
-
-				need := IKCP_OVERHEAD + len(segment.data)
-				ptr = kcp.makeSpace(buffer, ptr, need)
-				ptr = segment.encode(ptr)
-				copy(ptr, segment.data)
-				ptr = ptr[len(segment.data):]
+				ptr = kcp.transmit(segment, buffer, ptr, current, seg.wnd, seg.una)
 				outSegs++
-
-				if kcpTrace {
-					kcp.debugLog(IKCP_LOG_OUT_PUSH, "conv", segment.conv, "sn", segment.sn, "frg", segment.frg, "una", segment.una, "ts", segment.ts, "xmit", segment.xmit, "datalen", len(segment.data))
-				}
-
-				if segment.xmit >= kcp.dead_link {
-					kcp.state = 0xFFFFFFFF // mark connection as dead
-				}
 			}
 
 			// get the nearest rto
@@ -984,6 +1013,48 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 				nextUpdate = uint32(rto)
 			}
 		}
+
+	case IKCP_FLUSH_INCREMENTAL:
+		// Never-sent segments form a suffix of snd_buf: segments are sent in
+		// sequence order, and every flush that sends sends the whole suffix.
+		// (IKCP_FLUSH_ACKONLY admits segments in phase 4 without sending
+		// them, so the suffix can be longer than newSegsCount.)
+		n := kcp.snd_buf.Len()
+		first := n
+		for first > 0 && kcp.snd_buf.At(first-1).xmit == 0 {
+			first--
+		}
+		for ri := first; ri < n; ri++ {
+			segment := kcp.snd_buf.At(ri)
+			segment.rto = kcp.rx_rto
+			segment.resendts = current + segment.rto
+			ptr = kcp.transmit(segment, buffer, ptr, current, seg.wnd, seg.una)
+			outSegs++
+		}
+
+		// Revisit only the segments parse_fastack flagged.
+		for _, sn := range kcp.fastlist {
+			segment := kcp.sndBufSeg(sn)
+			if segment == nil || segment.acked == 1 || segment.xmit == 0 || segment.fastack == 0xFFFFFFFF {
+				continue
+			}
+			if segment.fastack >= resent { // fast retransmit
+				fastRetransSegs++
+			} else if segment.fastack > 0 && appLimited { // early retransmit
+				earlyRetransSegs++
+			} else {
+				continue
+			}
+			segment.fastack = 0xFFFFFFFF // must wait until RTO to reset
+			segment.rto = kcp.rx_rto
+			segment.resendts = current + segment.rto
+			change++
+			ptr = kcp.transmit(segment, buffer, ptr, current, seg.wnd, seg.una)
+			outSegs++
+		}
+	}
+	if flushType == IKCP_FLUSH_FULL || flushType == IKCP_FLUSH_INCREMENTAL {
+		kcp.fastlist = kcp.fastlist[:0]
 	}
 
 	// --- Phase 6: Update SNMP counters and congestion window ---
@@ -1039,6 +1110,30 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 	DefaultSnmp.storeRingBufferRcvQueue(kcp.rcv_queue.Len())
 	DefaultSnmp.storeRingBufferSndBuffer(kcp.snd_buf.Len())
 	return nextUpdate
+}
+
+// transmit encodes a data segment into the flush buffer, updating its
+// transmit count, timestamp, window and una, and returns where to write next.
+func (kcp *KCP) transmit(segment *segment, buffer, ptr []byte, current uint32, wnd uint16, una uint32) []byte {
+	segment.xmit++
+	segment.ts = current
+	segment.wnd = wnd
+	segment.una = una
+
+	need := IKCP_OVERHEAD + len(segment.data)
+	ptr = kcp.makeSpace(buffer, ptr, need)
+	ptr = segment.encode(ptr)
+	copy(ptr, segment.data)
+	ptr = ptr[len(segment.data):]
+
+	if kcpTrace {
+		kcp.debugLog(IKCP_LOG_OUT_PUSH, "conv", segment.conv, "sn", segment.sn, "frg", segment.frg, "una", segment.una, "ts", segment.ts, "xmit", segment.xmit, "datalen", len(segment.data))
+	}
+
+	if segment.xmit >= kcp.dead_link {
+		kcp.state = 0xFFFFFFFF // mark connection as dead
+	}
+	return ptr
 }
 
 // makeSpace sends buffered bytes when adding space would exceed one MTU, then
