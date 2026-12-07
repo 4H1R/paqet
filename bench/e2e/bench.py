@@ -9,6 +9,7 @@ The hel* links emulate the Helsinki server path (116 ms RTT, ~550 Mbit/s
 bottleneck with a finite queue). Environment knobs:
   PQ_PROFILE=prod      KCP settings of the production servers (fast2, aes-128-gcm,
                        MTU 1300, wnd 2048, smux 8 MiB, server sockbuf 16 MiB)
+  PQ_WND=1024          sndwnd/rcvwnd for PQ_PROFILE=prod (default 2048)
   PQ_DIRS=down         directions to run (default up,down)
   PQ_SERVER_CPUS=2     pin the paqet server to these CPUs (taskset list)
   PQ_SERVER_CPUMAX=50  cap the paqet server at this % of one CPU (cgroup v2)
@@ -95,13 +96,14 @@ def kcp_block(role):
         return """    mode: fast
     key: bench-key
 """
-    # The production servers' settings (see paqctl-servers notes).
-    return """    mode: fast2
+    # The production servers' settings. PQ_WND overrides both windows.
+    wnd = int(os.environ.get("PQ_WND", "2048"))
+    return f"""    mode: fast2
     key: bench-key-0123456789
     block: aes-128-gcm
     mtu: 1300
-    sndwnd: 2048
-    rcvwnd: 2048
+    sndwnd: {wnd}
+    rcvwnd: {wnd}
     smuxbuf: 8388608
     streambuf: 4194304
 """
