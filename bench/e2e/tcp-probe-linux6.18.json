@@ -1,0 +1,149 @@
+{
+  "kernel": "6.18.58.1-microsoft-standard-WSL2",
+  "gro_flush_timeout_ns": 1000000,
+  "cases": [
+    {
+      "payload_lengths": {
+        "1350": 8
+      },
+      "packets": 8,
+      "rsts": 8,
+      "payload_bytes": 10800,
+      "over_snaplen": 0,
+      "name": "client-no-rule",
+      "sent": 8,
+      "sent_bytes": 10800
+    },
+    {
+      "payload_lengths": {
+        "1350": 8
+      },
+      "packets": 8,
+      "rsts": 0,
+      "payload_bytes": 10800,
+      "over_snaplen": 0,
+      "name": "client-rst-drop",
+      "sent": 8,
+      "sent_bytes": 10800
+    },
+    {
+      "payload_lengths": {
+        "1350": 4096
+      },
+      "packets": 4096,
+      "rsts": 0,
+      "payload_bytes": 5529600,
+      "over_snaplen": 0,
+      "name": "legacy-stride-PA",
+      "sent": 4096,
+      "sent_bytes": 5529600
+    },
+    {
+      "payload_lengths": {
+        "1350": 4096
+      },
+      "packets": 4096,
+      "rsts": 0,
+      "payload_bytes": 5529600,
+      "over_snaplen": 0,
+      "name": "contiguous-PA",
+      "sent": 4096,
+      "sent_bytes": 5529600
+    },
+    {
+      "payload_lengths": {
+        "8100": 2,
+        "35100": 2,
+        "64800": 84
+      },
+      "packets": 88,
+      "rsts": 0,
+      "payload_bytes": 5529600,
+      "over_snaplen": 88,
+      "name": "contiguous-A-control",
+      "sent": 4096,
+      "sent_bytes": 5529600
+    },
+    {
+      "payload_lengths": {
+        "1350": 4096
+      },
+      "packets": 4096,
+      "rsts": 0,
+      "payload_bytes": 5529600,
+      "over_snaplen": 0,
+      "name": "legacy-stride-PA",
+      "sent": 4096,
+      "sent_bytes": 5529600
+    },
+    {
+      "payload_lengths": {
+        "1350": 4096
+      },
+      "packets": 4096,
+      "rsts": 0,
+      "payload_bytes": 5529600,
+      "over_snaplen": 0,
+      "name": "contiguous-PA",
+      "sent": 4096,
+      "sent_bytes": 5529600
+    },
+    {
+      "payload_lengths": {
+        "13500": 1,
+        "27000": 1,
+        "45900": 1,
+        "64800": 84
+      },
+      "packets": 87,
+      "rsts": 0,
+      "payload_bytes": 5529600,
+      "over_snaplen": 87,
+      "name": "contiguous-A-control",
+      "sent": 4096,
+      "sent_bytes": 5529600
+    },
+    {
+      "payload_lengths": {
+        "1350": 4096
+      },
+      "packets": 4096,
+      "rsts": 0,
+      "payload_bytes": 5529600,
+      "over_snaplen": 0,
+      "name": "legacy-stride-PA",
+      "sent": 4096,
+      "sent_bytes": 5529600
+    },
+    {
+      "payload_lengths": {
+        "1350": 4096
+      },
+      "packets": 4096,
+      "rsts": 0,
+      "payload_bytes": 5529600,
+      "over_snaplen": 0,
+      "name": "contiguous-PA",
+      "sent": 4096,
+      "sent_bytes": 5529600
+    },
+    {
+      "payload_lengths": {
+        "32400": 2,
+        "40500": 1,
+        "52650": 1,
+        "58050": 1,
+        "64800": 82
+      },
+      "packets": 87,
+      "rsts": 0,
+      "payload_bytes": 5529600,
+      "over_snaplen": 87,
+      "name": "contiguous-A-control",
+      "sent": 4096,
+      "sent_bytes": 5529600
+    }
+  ],
+  "rx_features": "Features for rx:\nrx-checksumming: on\ntx-checksumming: on\n\ttx-checksum-ipv4: off [fixed]\n\ttx-checksum-ip-generic: on\n\ttx-checksum-ipv6: off [fixed]\n\ttx-checksum-fcoe-crc: off [fixed]\n\ttx-checksum-sctp: on\nscatter-gather: on\n\ttx-scatter-gather: on\n\ttx-scatter-gather-fraglist: on\ntcp-segmentation-offload: on\n\ttx-tcp-segmentation: on\n\ttx-tcp-ecn-segmentation: on\n\ttx-tcp-mangleid-segmentation: on\n\ttx-tcp6-segmentation: on\n\ttx-tcp-accecn-segmentation: on\ngeneric-segmentation-offload: on\ngeneric-receive-offload: on\nlarge-receive-offload: off [fixed]\nrx-vlan-offload: on\ntx-vlan-offload: on\nntuple-filters: off [fixed]\nreceive-hashing: off [fixed]\nhighdma: on\nrx-vlan-filter: off [fixed]\nvlan-challenged: off [fixed]\ntx-gso-robust: off [fixed]\ntx-fcoe-segmentation: off [fixed]\ntx-gre-segmentation: on\ntx-gre-csum-segmentation: on\ntx-ipxip4-segmentation: on\ntx-ipxip6-segmentation: on\ntx-udp_tnl-segmentation: on\ntx-udp_tnl-csum-segmentation: on\ntx-gso-partial: off [fixed]\ntx-tunnel-remcsum-segmentation: off [fixed]\ntx-sctp-segmentation: on\ntx-esp-segmentation: off [fixed]\ntx-udp-segmentation: on\ntx-gso-list: on\ntx-nocache-copy: off\nloopback: off [fixed]\nrx-fcs: off [fixed]\nrx-all: off [fixed]\ntx-vlan-stag-hw-insert: on\nrx-vlan-stag-hw-parse: on\nrx-vlan-stag-filter: off [fixed]\nl2-fwd-offload: off [fixed]\nhw-tc-offload: off [fixed]\nesp-hw-offload: off [fixed]\nesp-tx-csum-hw-offload: off [fixed]\nrx-udp_tunnel-port-offload: off [fixed]\ntls-hw-tx-offload: off [fixed]\ntls-hw-rx-offload: off [fixed]\nrx-gro-hw: off [fixed]\ntls-hw-record: off [fixed]\nrx-gro-list: off\nmacsec-hw-offload: off [fixed]\nrx-udp-gro-forwarding: off\nhsr-tag-ins-offload: off [fixed]\nhsr-tag-rm-offload: off [fixed]\nhsr-fwd-offload: off [fixed]\nhsr-dup-offload: off [fixed]",
+  "tx_features": "Features for tx:\nrx-checksumming: on\ntx-checksumming: on\n\ttx-checksum-ipv4: off [fixed]\n\ttx-checksum-ip-generic: on\n\ttx-checksum-ipv6: off [fixed]\n\ttx-checksum-fcoe-crc: off [fixed]\n\ttx-checksum-sctp: on\nscatter-gather: on\n\ttx-scatter-gather: on\n\ttx-scatter-gather-fraglist: on\ntcp-segmentation-offload: off\n\ttx-tcp-segmentation: off\n\ttx-tcp-ecn-segmentation: off\n\ttx-tcp-mangleid-segmentation: off\n\ttx-tcp6-segmentation: off\n\ttx-tcp-accecn-segmentation: off\ngeneric-segmentation-offload: on\ngeneric-receive-offload: off\nlarge-receive-offload: off [fixed]\nrx-vlan-offload: on\ntx-vlan-offload: on\nntuple-filters: off [fixed]\nreceive-hashing: off [fixed]\nhighdma: on\nrx-vlan-filter: off [fixed]\nvlan-challenged: off [fixed]\ntx-gso-robust: off [fixed]\ntx-fcoe-segmentation: off [fixed]\ntx-gre-segmentation: on\ntx-gre-csum-segmentation: on\ntx-ipxip4-segmentation: on\ntx-ipxip6-segmentation: on\ntx-udp_tnl-segmentation: on\ntx-udp_tnl-csum-segmentation: on\ntx-gso-partial: off [fixed]\ntx-tunnel-remcsum-segmentation: off [fixed]\ntx-sctp-segmentation: on\ntx-esp-segmentation: off [fixed]\ntx-udp-segmentation: on\ntx-gso-list: on\ntx-nocache-copy: off\nloopback: off [fixed]\nrx-fcs: off [fixed]\nrx-all: off [fixed]\ntx-vlan-stag-hw-insert: on\nrx-vlan-stag-hw-parse: on\nrx-vlan-stag-filter: off [fixed]\nl2-fwd-offload: off [fixed]\nhw-tc-offload: off [fixed]\nesp-hw-offload: off [fixed]\nesp-tx-csum-hw-offload: off [fixed]\nrx-udp_tunnel-port-offload: off [fixed]\ntls-hw-tx-offload: off [fixed]\ntls-hw-rx-offload: off [fixed]\nrx-gro-hw: off [fixed]\ntls-hw-record: off [fixed]\nrx-gro-list: off\nmacsec-hw-offload: off [fixed]\nrx-udp-gro-forwarding: off\nhsr-tag-ins-offload: off [fixed]\nhsr-tag-rm-offload: off [fixed]\nhsr-fwd-offload: off [fixed]\nhsr-dup-offload: off [fixed]"
+}
