@@ -225,6 +225,30 @@ func TestDecodeRejects(t *testing.T) {
 	}
 }
 
+func TestDecodeRejectsTruncatedPayload(t *testing.T) {
+	for _, a := range []frameAddrs{testV4, testV6} {
+		family := 4
+		if len(a.srcIP) == 16 {
+			family = 6
+		}
+		for _, size := range []int{1350, 2700} {
+			s := tcpSegment{srcPort: 40000, dstPort: 9999, flags: conf.TCPF{PSH: true, ACK: true}}
+			frame := encodeFrame(nil, &a, &s, bytes.Repeat([]byte{0xab}, size))
+			var d decodedFrame
+			if !decodeFrame(frame, &d) || len(d.payload) != size {
+				t.Fatal("complete frame rejected")
+			}
+			// A capture can contain the full TCP header but only part of
+			// the payload, e.g. when a GRO aggregate exceeds the snap length.
+			cut := min(len(frame)-1, captureSnapLen)
+			if decodeFrame(frame[:cut], &d) {
+				t.Errorf("IPv%d payload=%d capture=%d: truncated payload accepted (%d bytes)",
+					family, size, cut, len(d.payload))
+			}
+		}
+	}
+}
+
 func TestCaptureFilter(t *testing.T) {
 	vm, err := bpf.NewVM(captureProgram(9999, false))
 	if err != nil {

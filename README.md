@@ -12,7 +12,7 @@ paqet is a raw-packet proxy that tunnels traffic inside raw TCP packets. Instead
 
 Conventional applications rely on the host's TCP/IP stack, placing the kernel in the path of every connection, where it tracks each packet.
 
-paqet operates on raw packets instead. It crafts TCP packets directly and uses pcap to capture inbound ones, treating each as a self-contained, stateless datagram. The traffic still looks ordinary on the wire, while KCP and smux provide a fast, reliable, encrypted, and multiplexed transport layer on top. paqet may bypass firewalls that rely on handshakes or connection tracking, which makes it useful for security research. Configuration is more complex than a VPN, but gives you finer control in return.
+paqet operates on raw packets instead. It crafts TCP packets directly and uses pcap to capture inbound ones, treating each as a self-contained, stateless datagram. These packets use TCP headers but do not implement a TCP connection or handshake, and their header and timing patterns can be fingerprinted. KCP and smux provide a fast, reliable, encrypted, and multiplexed transport layer on top. paqet may bypass some forms of network filtering, which makes it useful for security research. Configuration is more complex than a VPN, but gives you finer control in return.
 
 ## Getting Started
 
@@ -132,7 +132,7 @@ transport:
 
 Although packets are handled at a low level, the OS kernel can still see incoming packets on the connection port and generate TCP RST packets since it has no knowledge of the connection. These kernel generated resets can corrupt connection state in NAT devices and stateful firewalls, causing instability, packet drops, and premature termination.
 
-You **must** configure `iptables` on the server to prevent the kernel from interfering.
+You **must** suppress kernel resets on both Linux endpoints to prevent the kernel from interfering. Server rules alone do not protect a Linux client.
 
 > [!IMPORTANT]
 > Do not use ports 80, 443, or any other standard ports, because iptables rules can also affect outgoing connections from the server. Choose non-standard ports (e.g., 9999, 8888, or other high-numbered ports) for your server configuration.
@@ -151,22 +151,30 @@ sudo iptables -t raw -A OUTPUT -p tcp --sport <PORT> -j NOTRACK
 # This drops any RST packets the kernel tries to send from the connection port.
 sudo iptables -t mangle -A OUTPUT -p tcp --sport <PORT> --tcp-flags RST RST -j DROP
 
-# An alternative for rule 2 if issues persist:
-sudo iptables -t filter -A INPUT -p tcp --dport <PORT> -j ACCEPT
-sudo iptables -t filter -A OUTPUT -p tcp --sport <PORT> -j ACCEPT
-
 # To make rules persistent across reboots:
 # Debian/Ubuntu: sudo iptables-save > /etc/iptables/rules.v4
 # RHEL/CentOS: sudo service iptables save
 ```
 
-These rules ensure that only the application handles traffic for the connection port.
+These rules bypass conntrack for the tunnel and suppress kernel-generated resets.
 
-**Lower-CPU alternative (Linux).** paqet captures packets with a packet socket, which sees them *before* netfilter. Dropping them in the `raw` table therefore still delivers them to paqet, but the kernel no longer pushes every packet through its TCP stack only to discard the RST it answers with. This replaces both rules above:
+**On a Linux client**, scope the rules to the paqet server's IP and port. This also covers randomly selected local ports and multiple transport connections:
+
+```bash
+sudo iptables -t raw -A PREROUTING -p tcp -s <SERVER_IP> --sport <SERVER_PORT> -j NOTRACK
+sudo iptables -t raw -A OUTPUT -p tcp -d <SERVER_IP> --dport <SERVER_PORT> -j NOTRACK
+sudo iptables -t mangle -A OUTPUT -p tcp -d <SERVER_IP> --dport <SERVER_PORT> --tcp-flags RST RST -j DROP
+```
+
+For IPv6, use `ip6tables` and the server's IPv6 address on each endpoint. Install these rules before starting paqet and persist them using your firewall manager. Ordinary INPUT/OUTPUT ACCEPT rules do not suppress TCP resets.
+
+**Lower-CPU alternative (Linux).** paqet captures packets with a packet socket, which sees them *before* netfilter. Dropping them in the `raw` table therefore still delivers them to paqet, but the kernel no longer pushes every packet through its TCP stack only to discard the RST it answers with. This replaces the server NOTRACK and RST DROP rules above:
 
 ```bash
 sudo iptables -t raw -A PREROUTING -p tcp --dport <PORT> -j DROP
 ```
+
+The corresponding client alternative is `sudo iptables -t raw -A PREROUTING -p tcp -s <SERVER_IP> --sport <SERVER_PORT> -j DROP`.
 
 In a veth benchmark this cut paqet's CPU per transferred GB by roughly a further 30% on both ends (part of that is the receiving kernel's work, which a veth pair charges to the sender). It only applies to the paqet port, and like the rules above it must not be used on a port other services need.
 

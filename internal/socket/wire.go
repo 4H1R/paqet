@@ -240,7 +240,7 @@ func decodeFrame(f []byte, d *decodedFrame) bool {
 		case tot < ihl:
 			return false
 		case tot > len(p): // truncated capture
-			tot = len(p)
+			return false
 		}
 		d.srcIP = p[12:16]
 		p = p[ihl:tot]
@@ -254,6 +254,9 @@ func decodeFrame(f []byte, d *decodedFrame) bool {
 		}
 		d.srcIP = p[8:24]
 		p = p[ipv6HdrLen:]
+		if pl > len(p) { // truncated capture
+			return false
+		}
 		if pl < len(p) {
 			p = p[:pl]
 		}

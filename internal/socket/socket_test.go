@@ -99,6 +99,34 @@ func testConn(t *testing.T, port int) (*PacketConn, *fakeRx, *fakeTx) {
 	return &PacketConn{send: newSendHandle(cfg, tx), recv: newRecvHandle(rx, port)}, rx, tx
 }
 
+// Data header changes alone can reach a legacy receiver. Empty handshake
+// packets are skipped; sequence gaps and reordering do not gate delivery.
+// This tests payload compatibility, not a completed TCP handshake.
+func TestReceiveTCPHeaderVariants(t *testing.T) {
+	for _, a := range []frameAddrs{testV4, testV6} {
+		c, rx, _ := testConn(t, 9999)
+		for _, flags := range []conf.TCPF{{SYN: true}, {SYN: true, ACK: true}, {ACK: true}} {
+			s := tcpSegment{srcPort: 40000, dstPort: 9999, seq: 1000, ack: 5000, flags: flags}
+			rx.frames <- encodeFrame(nil, &a, &s, nil)
+		}
+		// The second data segment precedes the first in TCP sequence space,
+		// as can happen when the network reorders independent datagrams.
+		for i, seq := range []uint32{2350, 1000, 3700} {
+			payload := bytes.Repeat([]byte{byte(i)}, 100+i*600)
+			s := tcpSegment{srcPort: 40000, dstPort: 9999, seq: seq, ack: 5678,
+				tsVal: 12345 + uint32(i), tsEcr: 9876, flags: conf.TCPF{PSH: true, ACK: true}}
+			rx.frames <- encodeFrame(nil, &a, &s, payload)
+			buf := make([]byte, 1500)
+			c.SetReadDeadline(time.Now().Add(time.Second))
+			n, from, err := c.ReadFrom(buf)
+			if err != nil || from == nil || from.(*Addr).Port != 40000 || !bytes.Equal(buf[:n], payload) {
+				t.Fatalf("seq=%d: received %d bytes from %v, err=%v", seq, n, from, err)
+			}
+		}
+		c.Close()
+	}
+}
+
 func inbound(srcPort, dstPort uint16, payload string) []byte {
 	a := frameAddrs{srcMAC: testDstMAC, dstMAC: testSrcMAC, srcIP: testV4.dstIP, dstIP: testV4.srcIP}
 	s := tcpSegment{srcPort: srcPort, dstPort: dstPort, flags: conf.TCPF{PSH: true, ACK: true}}
