@@ -114,7 +114,7 @@ func pipe(t testing.TB, n *memNet, cfg *conf.KCP) (client, server io.ReadWriteCl
 	t.Helper()
 	ca, sa := n.pair()
 
-	l, err := listenOn(cfg, sa)
+	l, err := listenOn(cfg, sa, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

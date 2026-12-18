@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"paqet/cmd/check"
 	"paqet/cmd/dump"
 	"paqet/cmd/ping"
 	"paqet/cmd/run"
@@ -20,6 +21,7 @@ var rootCmd = &cobra.Command{
 
 func main() {
 	rootCmd.AddCommand(run.Cmd)
+	rootCmd.AddCommand(check.Cmd)
 	rootCmd.AddCommand(dump.Cmd)
 	rootCmd.AddCommand(ping.Cmd)
 	rootCmd.AddCommand(secret.Cmd)

@@ -1,0 +1,93 @@
+# paqet multi-user and routing example (server only)
+#
+# Put this in the server config itself, or in a separate file named by
+# access_file in the server config:
+#
+#   access_file: "/etc/paqet/access.yaml"
+#
+# Reload after editing without dropping anyone's connection:
+#
+#   paqet check -c config.yaml && kill -HUP <paqet pid>   (or: systemctl reload ...)
+#
+# A reload applies users, outbounds and rules. Sessions of removed users, and
+# of users whose key changed, are closed; everyone else keeps their session.
+
+# Users. Each user has their own key. Clients need no change: a friend uses a
+# normal paqet client (or any app built on it) with their key in
+# transport.kcp.key. The server tells users apart by which key opens their
+# packets. Keys must be distinct; `paqet secret` makes a good one.
+#
+# Users need transport.kcp.block: aes-128-gcm on the server and on every
+# client: telling keys apart takes an authenticated cipher.
+users:
+  - name: ali                  # no key: uses transport.kcp.key from the server config
+    outbound: direct           # where this user's connections leave (default: direct)
+
+  - name: reza
+    key: "5f0c...replace-me"   # CHANGE ME: paqet secret
+    outbound: proton
+
+  - name: sara
+    key: "a9d2...replace-me"   # CHANGE ME
+    outbound: xray
+
+# If transport.kcp.key is set and no user above uses it (a user with no
+# key), it is still accepted as the user "default", which goes direct. Existing clients keep working when you add users.
+
+# Outbounds: named ways out of the server. "direct" (plain, from the server's
+# own address) and "block" always exist; define them here to change them.
+outbounds:
+  # A VPN such as Proton over WireGuard, set up with "Table = off" so it
+  # carries nothing but what is sent into it:
+  - name: proton
+    type: direct
+    interface: "wg-proton"     # bind sockets to this interface (Linux)
+    # mark: 0x50               # or: set this firewall mark (Linux), for
+                               #   ip rule add fwmark 0x50 table 50
+    # source: "203.0.113.7"    # or: send from this local address (a second IP)
+    dns: "10.2.0.1:53"         # resolve names through this server, sent the same
+                               #   way (otherwise the server's own resolver is used)
+
+  # Hand connections to a local or remote proxy: Xray, sing-box, Tor
+  # (127.0.0.1:9050), another paqet client... UDP needs a proxy with UDP
+  # ASSOCIATE (wireproxy, for one, has none).
+  - name: xray
+    type: socks5
+    addr: "127.0.0.1:10808"
+    username: "{user}"         # optional; "{user}" becomes the paqet user name,
+    password: "secret"         #   so the proxy can route per user too
+
+  # HTTP proxy with CONNECT (TCP only; UDP through it is refused).
+  - name: office
+    type: http
+    addr: "10.0.0.5:3128"
+    # username: "me"
+    # password: "pw"
+    timeout: 10                # dial timeout in seconds (default 8)
+
+# Rules, checked top to bottom; the first match wins. A connection no rule
+# matches uses its user's outbound. Every condition a rule sets must match;
+# domain and ip together match either. A rule without conditions matches
+# everything.
+#
+#   users:   [name, ...]
+#   network: tcp | udp
+#   domain:  ["example.com" (and subdomains), "full:exact.com",
+#             "keyword:bank", "regexp:^ads?\\."]
+#            (matches only when the client sends a name, as SOCKS5 clients
+#             normally do; resolved addresses are matched by ip)
+#   ip:      ["1.2.3.4", "10.0.0.0/8", "2001:db8::/32", "private"]
+#   port:    [53, 443, "8000-9000"]
+#   outbound: name
+#   redirect: "host:port" or ":port"   (connect there instead)
+rules:
+  - port: [25, 465, 587]       # no mail from this server
+    outbound: block
+  - ip: [private]              # nobody reaches the server's own networks
+    outbound: block
+  - users: [reza, sara]        # local sites go out directly
+    domain: [".ir"]
+    outbound: direct
+  - network: udp               # send everyone's DNS to one resolver
+    port: 53
+    redirect: "9.9.9.9:53"

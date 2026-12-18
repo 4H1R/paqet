@@ -35,10 +35,15 @@ type KCP struct {
 	Smuxkalive_   int `yaml:"smuxkalive"`
 	Smuxktimeout_ int `yaml:"smuxktimeout"`
 
+	// keyOptional is set on servers with users, which may carry every key.
+	keyOptional bool
+
 	Smuxkalive   time.Duration  `yaml:"-"`
 	Smuxktimeout time.Duration  `yaml:"-"`
 	Block        kcp.BlockCrypt `yaml:"-"`
 }
+
+var validBlocks = []string{"aes", "aes-128", "aes-128-gcm", "aes-192", "salsa20", "blowfish", "twofish", "cast5", "3des", "tea", "xtea", "xor", "sm4", "none", "null"}
 
 func (k *KCP) setDefaults(role string) {
 	if k.Mode == "" {
@@ -111,11 +116,10 @@ func (k *KCP) validate() []error {
 		errors = append(errors, fmt.Errorf("KCP sndwnd must be between 1-32768"))
 	}
 
-	validBlocks := []string{"aes", "aes-128", "aes-128-gcm", "aes-192", "salsa20", "blowfish", "twofish", "cast5", "3des", "tea", "xtea", "xor", "sm4", "none", "null"}
 	if !slices.Contains(validBlocks, k.Block_) {
 		errors = append(errors, fmt.Errorf("KCP encryption block must be one of: %v", validBlocks))
 	}
-	if !slices.Contains([]string{"none", "null"}, k.Block_) && len(k.Key) == 0 {
+	if !slices.Contains([]string{"none", "null"}, k.Block_) && len(k.Key) == 0 && !k.keyOptional {
 		errors = append(errors, fmt.Errorf("KCP encryption key is required"))
 	}
 	b, err := newBlock(k.Block_, k.Key)
