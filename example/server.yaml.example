@@ -87,7 +87,7 @@ transport:
     key: "your-secret-key-here"       # CHANGE ME: Secret key (must match client)
 
     # Buffer settings (optional)
-    # smuxbuf: 4194304       # 4MB SMUX buffer
+    # smuxbuf: 33554432      # 32MB SMUX buffer. Keep it several times streambuf: paused streams fill it
     # streambuf: 2097152     # 2MB stream buffer
 
     # smuxkalive: 2       # SMUX keepalive interval (seconds)
