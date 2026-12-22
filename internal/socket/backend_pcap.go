@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -125,7 +126,16 @@ func newPcapTx(cfg *conf.Network) (txSink, error) {
 func (t *pcapTx) write(frame []byte) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.h.WritePacketData(frame)
+	if err := t.h.WritePacketData(frame); err != nil && !queueFull(err) {
+		return err
+	}
+	return nil
+}
+
+// queueFull reports whether a pcap send failed because the interface's queue
+// was full (ENOBUFS). libpcap only passes the error on as text.
+func queueFull(err error) bool {
+	return strings.Contains(err.Error(), "No buffer space available")
 }
 
 func (t *pcapTx) close() { t.h.Close() }

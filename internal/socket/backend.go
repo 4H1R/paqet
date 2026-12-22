@@ -25,7 +25,11 @@ type rxSource interface {
 }
 
 type txSink interface {
-	write(frame []byte) error // safe for concurrent use
+	// write sends or queues a frame. It is safe for concurrent use. An error
+	// makes kcp-go give up the session, so a frame dropped because a local
+	// queue was full must not be reported: KCP resends it like any other
+	// lost packet.
+	write(frame []byte) error
 	close()
 }
 

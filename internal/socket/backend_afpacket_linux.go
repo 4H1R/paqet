@@ -419,7 +419,11 @@ func (t *rawTx) write(frame []byte) error {
 		sa = &t.v6
 	}
 	for {
-		if err := unix.Sendto(t.fd, frame, 0, sa); !errors.Is(err, unix.EINTR) {
+		switch err := unix.Sendto(t.fd, frame, 0, sa); err {
+		case unix.EINTR:
+		case unix.ENOBUFS: // dropped by a full interface queue
+			return nil
+		default:
 			return err
 		}
 	}
