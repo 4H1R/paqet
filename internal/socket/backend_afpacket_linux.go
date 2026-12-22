@@ -257,10 +257,11 @@ const (
 	txDataOff  = 32
 	txMaxFrame = ringFrameSize - txDataOff
 
-	// Ring bounds. The default sockbufs give 512 frames on the client and
-	// 1024 on the server, a full KCP send window.
+	// Ring bounds. All sessions share the ring first in, first out, so when
+	// the own link is the bottleneck a large one only adds delay. 256 frames
+	// are as fast as 2048 at 1.5 Gbit/s.
 	txMinFrames = 128
-	txMaxFrames = 4096
+	txMaxFrames = 256
 )
 
 var errFrameTooLarge = errors.New("socket: frame too large")
