@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"time"
 
 	"paqet/internal/flog"
 	"paqet/internal/pkg/buffer"
@@ -30,6 +31,8 @@ func (f *Forward) serveUDP(ctx context.Context, conn *net.UDPConn) {
 			case <-ctx.Done():
 				return
 			default:
+				flog.Debugf("UDP forwarder on %s: read failed: %v", f.listenAddr, err)
+				time.Sleep(time.Millisecond)
 				continue
 			}
 		}

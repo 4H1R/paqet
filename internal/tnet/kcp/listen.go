@@ -1,6 +1,7 @@
 package kcp
 
 import (
+	"errors"
 	"fmt"
 	"net"
 
@@ -54,10 +55,13 @@ func listenOn(cfg *conf.KCP, pc net.PacketConn, users []*User) (*Listener, error
 	return &Listener{cfg: cfg, listener: l, users: uc}, nil
 }
 
+// ErrDead means the listener can no longer receive packets.
+var ErrDead = errors.New("kcp: listener stopped")
+
 func (l *Listener) Accept() (tnet.Conn, error) {
 	conn, err := l.listener.AcceptKCP()
 	if err != nil {
-		return nil, fmt.Errorf("kcp: failed to accept connection: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrDead, err)
 	}
 	aplConf(conn, l.cfg)
 	var user *User

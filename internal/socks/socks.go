@@ -44,6 +44,8 @@ func (s *Server) serveTCP(ctx context.Context, listener net.Listener) {
 			case <-ctx.Done():
 				return
 			default:
+				flog.Errorf("SOCKS5 accept failed: %v", err)
+				time.Sleep(100 * time.Millisecond) // e.g. out of file descriptors
 				continue
 			}
 		}

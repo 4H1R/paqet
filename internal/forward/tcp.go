@@ -3,10 +3,15 @@ package forward
 import (
 	"context"
 	"net"
+	"time"
 
 	"paqet/internal/flog"
 	"paqet/internal/pkg/buffer"
 )
+
+// acceptRetry paces a listener that keeps failing, e.g. out of file
+// descriptors.
+const acceptRetry = 100 * time.Millisecond
 
 func (f *Forward) serveTCP(ctx context.Context, listener net.Listener) {
 	flog.Infof("TCP forwarder listening on %s -> %s", f.listenAddr, f.targetAddr)
@@ -18,6 +23,8 @@ func (f *Forward) serveTCP(ctx context.Context, listener net.Listener) {
 			case <-ctx.Done():
 				return
 			default:
+				flog.Errorf("TCP forwarder on %s: accept failed: %v", f.listenAddr, err)
+				time.Sleep(acceptRetry)
 				continue
 			}
 		}
@@ -32,7 +39,7 @@ func (f *Forward) serveTCP(ctx context.Context, listener net.Listener) {
 func (f *Forward) handleTCPConn(ctx context.Context, conn net.Conn) {
 	strm, err := f.client.TCP(ctx, f.targetAddr)
 	if err != nil {
-		flog.Errorf("failed to establish stream for %s -> %s: %v", conn.RemoteAddr(), f.targetAddr, err)
+		flog.Errorf("failed to establish stream for %s -> %s: %v", conn.RemoteAddr(), f.targetAddr, err.Error()) // as text: flog hides timeout errors
 		return
 	}
 	defer strm.Close()

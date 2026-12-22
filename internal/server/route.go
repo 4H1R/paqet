@@ -31,5 +31,5 @@ func logDialError(strm tnet.Strm, network string, d route.Decision, err error) {
 		flog.Infof("%s stream %d to %s blocked by outbound %s", proto, strm.SID(), d.Addr, d.Outbound.Name())
 		return
 	}
-	flog.Errorf("failed to establish %s connection to %s via %s for stream %d: %v", proto, d.Addr, d.Outbound.Name(), strm.SID(), err)
+	flog.Errorf("failed to establish %s connection to %s via %s for stream %d: %v", proto, d.Addr, d.Outbound.Name(), strm.SID(), err.Error()) // as text: flog hides timeout errors
 }
