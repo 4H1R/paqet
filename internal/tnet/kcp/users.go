@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -237,6 +238,12 @@ func (c *userConn) claim(key netip.AddrPort, u *User, now time.Time, n int) {
 	h.seen.Store(now.Unix())
 	c.hints.Store(key.Addr(), h)
 	u.RxBytes.Add(uint64(n))
+	// SetUsers may have removed u since the caller loaded the keyring. It
+	// swaps the keyring before clearing peers, so one of the two sees it.
+	if !slices.Contains(*c.users.Load(), u) {
+		c.peers.CompareAndDelete(key, p)
+		c.hints.CompareAndDelete(key.Addr(), h)
+	}
 }
 
 // spendTrials takes n key trials from the budget, or reports that it cannot.
