@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -54,6 +56,7 @@ func (s *Server) Start(ctx context.Context) error {
 	logAccess(&s.cfg.Access)
 
 	go s.listen(ctx, listener)
+	go s.watchInterface(ctx)
 	go memtrim.Run(ctx, stats.Traffic)
 	context.AfterFunc(ctx, func() { listener.Close() })
 	if s.cfg.Log.StatsInterval > 0 {
@@ -130,8 +133,14 @@ func (s *Server) listen(ctx context.Context, listener tnet.Listener) {
 			case <-ctx.Done():
 				return
 			default:
-				continue
 			}
+			if errors.Is(err, kcp.ErrDead) {
+				// Nothing more can arrive on this socket. Exit so the service
+				// manager starts a fresh server.
+				flog.Fatalf("cannot receive packets any more: %v", err)
+			}
+			flog.Debugf("rejected a session: %v", err)
+			continue
 		}
 		flog.Infof("accepted new connection from %s%s (local: %s)", conn.RemoteAddr(), userTag(userOf(conn)), conn.LocalAddr())
 
@@ -142,6 +151,25 @@ func (s *Server) listen(ctx context.Context, listener tnet.Listener) {
 			defer s.listener.DeleteClientTCPF(conn.RemoteAddr())
 			s.handleConn(ctx, conn)
 		}()
+	}
+}
+
+// watchInterface exits when the network interface was re-created. The packet
+// sockets are bound to the old one and would stay deaf without an error.
+func (s *Server) watchInterface(ctx context.Context) {
+	name := s.cfg.Network.Interface_
+	started := s.cfg.Network.Interface.Index
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if i, err := net.InterfaceByName(name); err == nil && i.Index != started {
+				flog.Fatalf("network interface %s was re-created; exiting so the service restarts on the new one", name)
+			}
+		}
 	}
 }
 

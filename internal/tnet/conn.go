@@ -11,6 +11,9 @@ type Conn interface {
 	Close() error
 	// IsClosed reports whether the multiplexed session is dead and must be redialed.
 	IsClosed() bool
+	// Responsive reports whether the peer was heard from recently. A session
+	// whose path just died stays open until its keepalive times out.
+	Responsive() bool
 	// NumStreams returns the number of streams currently open on the session.
 	NumStreams() int
 	// RTT returns the transport's smoothed round-trip time estimate.

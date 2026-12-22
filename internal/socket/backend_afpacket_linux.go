@@ -108,10 +108,11 @@ func openRingRx(ifindex int, port uint16, bufBytes int) (r *ringRx, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("socket: %w", err)
 	}
-	r = &ringRx{fd: fd}
+	rx := &ringRx{fd: fd} // r is nil in the defer after "return nil, err"
+	r = rx
 	defer func() {
 		if err != nil {
-			r.close()
+			rx.close()
 		}
 	}()
 
@@ -271,11 +272,12 @@ func newRingTx(ifindex, minFrames int) (t *ringTx, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("socket: %w", err)
 	}
-	t = &ringTx{fd: fd, kick: make(chan struct{}, 1), done: make(chan struct{})}
+	tx := &ringTx{fd: fd, kick: make(chan struct{}, 1), done: make(chan struct{})}
+	t = tx // t is nil in the defer after "return nil, err"
 	defer func() {
 		if err != nil {
-			if t.ring != nil {
-				_ = unix.Munmap(t.ring)
+			if tx.ring != nil {
+				_ = unix.Munmap(tx.ring)
 			}
 			_ = unix.Close(fd)
 		}
@@ -372,8 +374,14 @@ func (t *ringTx) flush() {
 			// Congestion: the frames stay queued. Reporting it would make
 			// kcp-go drop a healthy session.
 			time.Sleep(100 * time.Microsecond)
+		case unix.ENETDOWN:
+			// Down, maybe only for a moment: the frames stay queued and the
+			// next write tries again. If it stays down, keepalives end the
+			// sessions.
+			time.Sleep(10 * time.Millisecond)
+			return
 		default:
-			// The interface went away or down; let the sessions notice.
+			// The interface went away; let the sessions notice.
 			err := error(errno)
 			t.err.Store(&err)
 			return
@@ -421,7 +429,7 @@ func (t *rawTx) write(frame []byte) error {
 	for {
 		switch err := unix.Sendto(t.fd, frame, 0, sa); err {
 		case unix.EINTR:
-		case unix.ENOBUFS: // dropped by a full interface queue
+		case unix.ENOBUFS, unix.ENETDOWN: // full interface queue, or down for now
 			return nil
 		default:
 			return err

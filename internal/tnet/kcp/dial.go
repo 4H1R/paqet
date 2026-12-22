@@ -3,6 +3,7 @@ package kcp
 import (
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/xtaci/kcp-go/v5"
 	"github.com/xtaci/smux"
@@ -14,6 +15,10 @@ import (
 
 func Dial(addr *net.UDPAddr, cfg *conf.KCP, netCfg conf.Network) (tnet.Conn, error) {
 	nCfg := netCfg
+	// The interface may have been re-created since startup, with a new index.
+	if i, err := net.InterfaceByName(nCfg.Interface_); err == nil {
+		nCfg.Interface = i
+	}
 	packetConn, err := socket.New(&nCfg)
 	if err != nil {
 		return nil, fmt.Errorf("kcp: failed to create packetconn: %w", err)
@@ -42,5 +47,5 @@ func dialOn(addr net.Addr, cfg *conf.KCP, pc net.PacketConn) (*Conn, error) {
 		return nil, fmt.Errorf("kcp: failed to create smux session: %w", err)
 	}
 
-	return &Conn{UDPSession: sess, Session: mux}, nil
+	return &Conn{UDPSession: sess, Session: mux, silence: 2*cfg.Smuxkalive + time.Second}, nil
 }

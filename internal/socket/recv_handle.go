@@ -5,6 +5,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 var errNoPayload = errors.New("socket: packet carries no payload")
@@ -25,6 +26,7 @@ type recvHandle struct {
 	reaped bool
 
 	closed atomic.Bool
+	last   atomic.Int64 // when the last payload arrived, Unix nanoseconds
 }
 
 func newRecvHandle(src rxSource, port int) *recvHandle {
@@ -60,6 +62,7 @@ func (h *recvHandle) readLocked(use func([]byte, *Addr)) error {
 	if !decodeFrame(f, d) || d.dstPort != h.port || len(d.payload) == 0 {
 		return errNoPayload
 	}
+	h.last.Store(time.Now().UnixNano())
 	use(d.payload, h.addrs.get(d.srcIP, d.srcPort))
 	return nil
 }

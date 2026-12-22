@@ -16,6 +16,8 @@ type Conn struct {
 	UDPSession *kcp.UDPSession
 	Session    *smux.Session
 	User       *User // multi-user servers: who opened the session
+
+	silence time.Duration // clients: longest normal gap between received packets
 }
 
 func (c *Conn) UserName() string {
@@ -43,6 +45,12 @@ func (c *Conn) AcceptStrm() (tnet.Strm, error) {
 
 func (c *Conn) IsClosed() bool  { return c.Session.IsClosed() }
 func (c *Conn) NumStreams() int { return c.Session.NumStreams() }
+
+// Responsive implements tnet.Conn. Both ends send keepalives, so a healthy
+// session is never silent for long.
+func (c *Conn) Responsive() bool {
+	return c.PacketConn == nil || c.silence == 0 || time.Since(c.PacketConn.LastReceived()) < c.silence
+}
 
 func (c *Conn) RTT() time.Duration {
 	return time.Duration(c.UDPSession.GetSRTT()) * time.Millisecond

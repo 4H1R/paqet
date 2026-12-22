@@ -13,6 +13,7 @@ import (
 
 type fakeConn struct {
 	closed  atomic.Bool
+	silent  bool
 	refuse  atomic.Bool // refuse new streams while staying open, like smux ErrGoAway
 	streams int
 	opens   atomic.Int32
@@ -34,6 +35,7 @@ func (f *fakeConn) OpenStrm() (tnet.Strm, error) {
 func (f *fakeConn) AcceptStrm() (tnet.Strm, error)   { return nil, errors.New("unused") }
 func (f *fakeConn) Close() error                     { f.closed.Store(true); return nil }
 func (f *fakeConn) IsClosed() bool                   { return f.closed.Load() }
+func (f *fakeConn) Responsive() bool                 { return !f.silent }
 func (f *fakeConn) NumStreams() int                  { return f.streams }
 func (f *fakeConn) RTT() time.Duration               { return 0 }
 func (f *fakeConn) LocalAddr() net.Addr              { return nil }
@@ -67,6 +69,20 @@ func TestPickPrefersLeastLoadedLiveConn(t *testing.T) {
 		if got := c.pick().current(); got != idle {
 			t.Fatalf("picked %p, want the least-loaded live conn %p", got, idle)
 		}
+	}
+}
+
+func TestPickAvoidsSilentConn(t *testing.T) {
+	silent, busy := &fakeConn{silent: true}, &fakeConn{streams: 9}
+	c := &Client{conns: []*timedConn{slot(silent, noDial), slot(busy, noDial)}}
+	for range 4 {
+		if got := c.pick().current(); got != busy {
+			t.Fatal("picked a connection whose server is silent")
+		}
+	}
+	busy.silent = true
+	if got := c.pick().current(); got != silent {
+		t.Fatal("with only silent connections, the least loaded one should be used")
 	}
 }
 

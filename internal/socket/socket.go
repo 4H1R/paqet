@@ -47,6 +47,14 @@ func New(cfg *conf.Network) (*PacketConn, error) {
 	}, nil
 }
 
+// LastReceived is when the last payload arrived; zero if none has.
+func (c *PacketConn) LastReceived() time.Time {
+	if ns := c.recv.last.Load(); ns != 0 {
+		return time.Unix(0, ns)
+	}
+	return time.Time{}
+}
+
 // localAddr is the configured source address (IPv4 preferred) on cfg.Port.
 func localAddr(cfg *conf.Network) *Addr {
 	ip := net.IPv4zero
