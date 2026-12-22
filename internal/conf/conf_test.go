@@ -94,6 +94,15 @@ func TestAccessExampleIsValid(t *testing.T) {
 	}
 }
 
+func TestKCPNoCongestionRange(t *testing.T) {
+	for nc, ok := range map[int]bool{-1: false, 0: true, 1: true, 2: true, 3: false} {
+		k := &KCP{Mode: "manual", Key: "secret", NoCongestion: nc, Interval: 20}
+		if err := k.Init("client"); (err == nil) != ok {
+			t.Errorf("nocongestion %d: err = %v, want ok = %v", nc, err, ok)
+		}
+	}
+}
+
 func TestKCPInit(t *testing.T) {
 	k := &KCP{Key: "secret"}
 	if err := k.Init("client"); err != nil {

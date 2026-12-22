@@ -74,9 +74,10 @@ transport:
                               # 1 = most aggressive (retransmit after 1 ACK skip)
                               # 2 = aggressive (retransmit after 2 ACK skips)
 
-    # nocongestion: 1         # Congestion control: 0=enabled, 1=disabled
-                              # 0 = TCP-like fair congestion control (slow start, congestion avoidance)
-                              # 1 = disable congestion control for maximum speed
+    # nocongestion: 2         # Congestion control: 0, 1 or 2 (what every preset mode uses)
+                              # 0 = TCP-like (slow on long paths)
+                              # 1 = off: always send the full sndwnd, floods slow links
+                              # 2 = follow the measured speed of the path
 
     # wdelay: false           # Write batching behavior
                               # false = flush immediately (low latency, recommended for real-time)

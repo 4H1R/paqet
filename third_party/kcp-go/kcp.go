@@ -270,7 +270,7 @@ type KCP struct {
 	// Reliability
 	dead_link  uint32 // transmission count at which the link is considered dead
 	fastresend int32  // fast retransmit trigger count, 0 = disabled
-	nocwnd     int32  // 1 = disable congestion control
+	nocwnd     int32  // 0 = Reno-style window, 1 = no congestion control, 2 = rate-based window
 	stream     int32  // 1 = stream mode (no message boundaries), 0 = message mode
 
 	// Logging
@@ -288,6 +288,8 @@ type KCP struct {
 	// fast-retransmit threshold (or became non-zero, for early retransmit)
 	// since the last flush. IKCP_FLUSH_INCREMENTAL revisits only these.
 	fastlist []uint32
+
+	rate rateCtl // rate-based congestion window, used when nocwnd == 2
 
 	buffer []byte          // pre-allocated encoding buffer for flush()
 	output output_callback // callback to write data to the underlying transport
@@ -522,7 +524,11 @@ func (kcp *KCP) update_ack(rtt int32) {
 			kcp.rx_rttvar += (delta - kcp.rx_rttvar) >> 2
 		}
 	}
-	rto = uint32(kcp.rx_srtt) + max(kcp.interval, uint32(kcp.rx_rttvar)<<2)
+	slack := max(kcp.interval, uint32(kcp.rx_rttvar)<<2)
+	if kcp.nocwnd == 2 && kcp.rate.busy {
+		slack = max(slack, rateRTOSlack)
+	}
+	rto = uint32(kcp.rx_srtt) + slack
 	kcp.rx_rto = min(max(kcp.rx_minrto, rto), IKCP_RTO_MAX)
 }
 
@@ -550,6 +556,8 @@ func (kcp *KCP) parse_ack(sn uint32) {
 		// until `una` advances. This avoids shifting later segments in the
 		// ring buffer.
 		seg.acked = 1
+		kcp.rate.delivered++
+		kcp.rate.ackedInBuf++
 		kcp.recycleSegment(seg)
 	}
 }
@@ -594,6 +602,11 @@ func (kcp *KCP) parse_fastack(sn, ts uint32) int {
 		if seg.acked == 1 || seg.fastack == 0xFFFFFFFF || _itimediff(seg.ts, ts) > 0 {
 			continue
 		}
+		// The flush that resent seg sent new data in the same millisecond, so
+		// only a later timestamp proves that the resent copy was overtaken.
+		if kcp.nocwnd == 2 && seg.xmit > 1 && seg.ts == ts {
+			continue
+		}
 		seg.fastack++
 		if (kcp.fastresend > 0 && seg.fastack == uint32(kcp.fastresend)) || seg.fastack == 1 {
 			kcp.fastlist = append(kcp.fastlist, seg.sn)
@@ -611,6 +624,11 @@ func (kcp *KCP) parse_una(una uint32) int {
 	for ri := 0; ri < kcp.snd_buf.Len(); ri++ {
 		seg := kcp.snd_buf.At(ri)
 		if _itimediff(una, seg.sn) > 0 {
+			if seg.acked == 1 {
+				kcp.rate.ackedInBuf--
+			} else {
+				kcp.rate.delivered++
+			}
 			kcp.recycleSegment(seg)
 			count++
 		} else {
@@ -764,6 +782,9 @@ func (kcp *KCP) Input(data []byte, pktType PacketType, ackNoDelay bool) int {
 		current := currentMs()
 		if _itimediff(current, latest) >= 0 {
 			kcp.update_ack(_itimediff(current, latest))
+			if kcp.nocwnd == 2 {
+				kcp.rate.onAck(current, uint32(_itimediff(current, latest)))
+			}
 		}
 	}
 
@@ -927,6 +948,11 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 		if _itimediff(kcp.snd_nxt, kcp.snd_una+cwnd) >= 0 {
 			break
 		}
+		// Segments acknowledged beyond a gap have left the network, so a
+		// single loss does not stall the rate-based window.
+		if kcp.nocwnd == 2 && kcp.snd_nxt-kcp.snd_una-kcp.rate.ackedInBuf >= kcp.rate.window() {
+			break
+		}
 
 		newseg, ok := kcp.snd_queue.Pop()
 		if !ok {
@@ -939,6 +965,11 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 		kcp.snd_buf.Push(newseg)
 		kcp.snd_nxt++
 		newSegsCount++
+	}
+
+	if kcp.nocwnd == 2 && flushType != IKCP_FLUSH_ACKONLY {
+		inflight := kcp.snd_nxt - kcp.snd_una
+		kcp.rate.onFlush(kcp.snd_queue.Len() == 0 && inflight < cwnd && inflight-kcp.rate.ackedInBuf < kcp.rate.window())
 	}
 
 	// calculate resent
@@ -978,14 +1009,14 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 				segment.resendts = current + segment.rto
 			} else if segment.fastack >= resent && segment.fastack != 0xFFFFFFFF { // fast retransmit
 				needsend = true
-				segment.fastack = 0xFFFFFFFF // must wait until RTO to reset
+				segment.fastack = kcp.fastackAfterResend()
 				segment.rto = kcp.rx_rto
 				segment.resendts = current + segment.rto
 				change++
 				fastRetransSegs++
 			} else if segment.fastack > 0 && segment.fastack != 0xFFFFFFFF && appLimited { // early retransmit
 				needsend = true
-				segment.fastack = 0xFFFFFFFF
+				segment.fastack = kcp.fastackAfterResend()
 				segment.rto = kcp.rx_rto
 				segment.resendts = current + segment.rto
 				change++
@@ -1045,7 +1076,7 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 			} else {
 				continue
 			}
-			segment.fastack = 0xFFFFFFFF // must wait until RTO to reset
+			segment.fastack = kcp.fastackAfterResend()
 			segment.rto = kcp.rx_rto
 			segment.resendts = current + segment.rto
 			change++
@@ -1062,6 +1093,7 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 		DefaultSnmp.addOutSegs(outSegs)
 	}
 	sum := lostSegs
+	kcp.rate.lost += uint32(lostSegs + fastRetransSegs + earlyRetransSegs)
 	if lostSegs > 0 {
 		DefaultSnmp.addLostSegs(lostSegs)
 	}
@@ -1134,6 +1166,17 @@ func (kcp *KCP) transmit(segment *segment, buffer, ptr []byte, current uint32, w
 		kcp.state = 0xFFFFFFFF // mark connection as dead
 	}
 	return ptr
+}
+
+// fastackAfterResend is the fast-ack count of a segment that was just fast
+// retransmitted. Upstream then waits for the RTO even if that copy is lost
+// too, which stalls the whole window on lossy paths. With the rate-based
+// window the segment is counted afresh, from ACKs of data sent after it.
+func (kcp *KCP) fastackAfterResend() uint32 {
+	if kcp.nocwnd == 2 {
+		return 0
+	}
+	return 0xFFFFFFFF // must wait until RTO to reset
 }
 
 // makeSpace sends buffered bytes when adding space would exceed one MTU, then
@@ -1256,7 +1299,8 @@ func (kcp *KCP) SetMtu(mtu int) int {
 // nodelay: 0 disables (default); 1 enables
 // interval: internal update interval in milliseconds (default 100 ms)
 // resend: fast retransmit threshold; 0 disables it (default)
-// nc: 0 enables congestion control (default); 1 disables it
+// nc: 0 enables congestion control (default); 1 disables it; 2 selects the
+// rate-based window (paqet patch, see rate.go)
 func (kcp *KCP) NoDelay(nodelay, interval, resend, nc int) int {
 	if nodelay >= 0 {
 		kcp.nodelay = uint32(nodelay)
@@ -1298,6 +1342,17 @@ func (kcp *KCP) WndSize(sndwnd, rcvwnd int) int {
 // WaitSnd returns the number of segments in the send buffer and send queue.
 func (kcp *KCP) WaitSnd() int {
 	return kcp.snd_buf.Len() + kcp.snd_queue.Len()
+}
+
+// writable reports whether the application may queue more data.
+//
+// paqet patch: with the rate-based window only a short queue may build up
+// behind it, instead of a full send window's worth.
+func (kcp *KCP) writable() bool {
+	if kcp.nocwnd == 2 {
+		return kcp.snd_queue.Len() < kcp.rate.queueLimit()
+	}
+	return kcp.WaitSnd() < int(kcp.snd_wnd)
 }
 
 // SetLogger configures the trace logger

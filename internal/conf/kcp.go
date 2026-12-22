@@ -105,6 +105,10 @@ func (k *KCP) validate() []error {
 		flog.Warnf("KCP nodelay/interval/resend/nocongestion/wdelay/acknodelay are ignored unless mode is \"manual\" (mode is %q)", k.Mode)
 	}
 
+	if k.NoCongestion < 0 || k.NoCongestion > 2 {
+		errors = append(errors, fmt.Errorf("KCP nocongestion must be 0 (KCP's own window), 1 (off) or 2 (rate-based window)"))
+	}
+
 	if k.MTU < 50 || k.MTU > 1500 {
 		errors = append(errors, fmt.Errorf("KCP MTU must be between 50-1500 bytes"))
 	}

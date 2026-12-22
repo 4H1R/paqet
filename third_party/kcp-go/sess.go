@@ -440,8 +440,7 @@ func (s *UDPSession) writeBuffersLocked(v [][]byte) (int, bool) {
 	}
 
 	// make sure write do not overflow the max sliding window on both side
-	waitsnd := s.kcp.WaitSnd()
-	if waitsnd >= int(s.kcp.snd_wnd) {
+	if !s.kcp.writable() {
 		return 0, false
 	}
 
@@ -461,8 +460,7 @@ func (s *UDPSession) writeBuffersLocked(v [][]byte) (int, bool) {
 		}
 	}
 
-	waitsnd = s.kcp.WaitSnd()
-	if waitsnd >= int(s.kcp.snd_wnd) || !s.writeDelay {
+	if !s.kcp.writable() || !s.writeDelay {
 		// put the packets on wire immediately if the inflight window is full
 		// or if write delay is disabled (no merging of outgoing bytes),
 		// so we do not have to wait for the periodic update to uncork.
@@ -1013,7 +1011,7 @@ func (s *UDPSession) update() {
 		}
 		interval := s.kcp.flush(IKCP_FLUSH_FULL)
 		waitsnd := s.kcp.WaitSnd()
-		if waitsnd < int(s.kcp.snd_wnd) {
+		if s.kcp.writable() {
 			s.notifyWriteEvent()
 		}
 		// A full flush clears pending ACKs and probes. Keep updating when the
@@ -1344,7 +1342,7 @@ func (s *UDPSession) kcpInput(data []byte) {
 	if s.kcp.PeekSize() > 0 {
 		s.notifyReadEvent()
 	}
-	if s.kcp.WaitSnd() < int(s.kcp.snd_wnd) {
+	if s.kcp.writable() {
 		s.notifyWriteEvent()
 	}
 }

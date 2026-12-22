@@ -5,6 +5,32 @@ commit "third_party: vendor kcp-go v5.7.11 unchanged". Everything since then
 is listed here. Wire format is unchanged; only the sender's scheduling
 differs, so patched and unpatched peers interoperate.
 
+## Rate-based window, `nc = 2` (`rate.go`, `kcp.go`, `sess.go`)
+
+Upstream offers `nc = 0` (Reno-like, collapses on a long path) and `nc = 1`
+(send the whole `sndwnd`). With `nc = 1` and several sessions the windows add
+up to far more than the path holds: the bottleneck queue stays full, most
+round trips lose packets, and the link carries retransmissions.
+
+`nc = 2` limits the segments in flight to what the path delivers in one round
+trip plus a small allowance. `rate.go` measures the delivery rate and the
+minimum round-trip time, doubles until the rate stops growing, then probes for
+more bandwidth one round in eight. It backs off when a queue stands or when
+loss rises clearly above the path's usual level; steady random loss does not
+slow it down. `sndwnd` and the peer's window stay the upper bounds.
+
+With `nc = 2` only:
+
+- The write side blocks once the send queue holds a quarter of the window
+  (at least 64 segments), instead of when `sndwnd` segments wait. Waiting
+  data is delay for every stream that shares the session.
+- The RTO is at least 80 ms above the smoothed RTT while the path is busy, so
+  a filling queue does not cause timeouts.
+- A segment whose fast retransmission is lost too can be fast-retransmitted
+  again; ACKs that were sent before the retransmission do not count.
+
+Only the sender changes. `nc = 0` and `nc = 1` behave as before.
+
 ## Incremental flush on ACK and Write (`kcp.go`, `sess.go`)
 
 Upstream runs `flush(IKCP_FLUSH_FULL)` on every incoming ACK that advances
@@ -37,4 +63,5 @@ losses as before.
 - `parse_fastack` skips acknowledged segments; upstream counted them, which
   kept requesting flushes that had nothing to send.
 
-Tests: `kcp_paqet_test.go`.
+Tests: `kcp_paqet_test.go`, and `rate_test.go`, which runs whole sessions over
+a simulated bottleneck.
