@@ -257,6 +257,81 @@ func TestDirectUsesOutboundDNS(t *testing.T) {
 	}
 }
 
+func TestOutboundDNSIsCached(t *testing.T) {
+	dns, queries := fakeDNS(t, net.IPv4(127, 0, 0, 1))
+	r := newDirect(&conf.Outbound{Name: "d", Type: "direct", DNS: dns}).tcp.Resolver
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			ips, err := r.LookupHost(context.Background(), "cached.paqet.test.")
+			if err != nil || len(ips) != 1 || ips[0] != "127.0.0.1" {
+				t.Errorf("got %v, %v", ips, err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := queries.Load(); n > 2 { // A and AAAA
+		t.Fatalf("20 lookups of one name sent %d queries, want 2", n)
+	}
+}
+
+func TestOutboundDNSResendsLostQuery(t *testing.T) {
+	good, _ := fakeDNS(t, net.IPv4(127, 0, 0, 1))
+	relay, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	go func() {
+		seen := map[string]bool{}
+		buf := make([]byte, 512)
+		for {
+			n, from, err := relay.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			q := append([]byte(nil), buf[:n]...)
+			if !seen[string(q)] { // lose each query once
+				seen[string(q)] = true
+				continue
+			}
+			c, err := net.Dial("udp", good)
+			if err != nil {
+				return
+			}
+			c.Write(q)
+			n, _ = c.Read(buf)
+			c.Close()
+			relay.WriteTo(buf[:n], from)
+		}
+	}()
+	r := newDirect(&conf.Outbound{Name: "d", Type: "direct", DNS: relay.LocalAddr().String()}).tcp.Resolver
+	start := time.Now()
+	if _, err := r.LookupHost(context.Background(), "lossy.paqet.test."); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("a lost query cost %v", d)
+	}
+}
+
+func TestOutboundDNSFailureIsNotCached(t *testing.T) {
+	calls := 0
+	c := newDNSCache(func(context.Context, string) (net.Conn, error) {
+		calls++
+		return nil, errors.New("no route")
+	})
+	q := make([]byte, 20)
+	for range 2 {
+		if _, err := c.exchange(context.Background(), q); err == nil {
+			t.Fatal("expected an error")
+		}
+	}
+	if calls != 2 || len(c.entries) != 0 {
+		t.Fatalf("calls=%d entries=%d, want 2 and 0", calls, len(c.entries))
+	}
+}
+
 // socksServer is a small RFC 1928/1929 server: CONNECT and UDP ASSOCIATE.
 type socksServer struct {
 	addr      string

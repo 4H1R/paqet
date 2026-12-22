@@ -42,14 +42,14 @@ func newDirect(o *conf.Outbound) *direct {
 		// Lookups go to o.DNS the same way as the traffic (same interface,
 		// mark and source), not through the host's resolver.
 		dnsTCP, dnsUDP, server := mk(), mk(), o.DNS
-		dnsTCP.Timeout, dnsUDP.Timeout = 5*time.Second, 5*time.Second
+		dnsTCP.Timeout, dnsUDP.Timeout = dnsTimeout, dnsTimeout
 		dnsTCP.LocalAddr, dnsUDP.LocalAddr = d.tcp.LocalAddr, d.udp.LocalAddr
-		r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			if network == "tcp" || network == "tcp4" || network == "tcp6" {
+		r := newDNSCache(func(ctx context.Context, network string) (net.Conn, error) {
+			if network == "tcp" {
 				return dnsTCP.DialContext(ctx, network, server)
 			}
 			return dnsUDP.DialContext(ctx, network, server)
-		}}
+		}).resolver()
 		d.tcp.Resolver, d.udp.Resolver = r, r
 	}
 	return d
