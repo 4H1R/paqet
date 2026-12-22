@@ -222,6 +222,7 @@ sudo ./paqet <command> [arguments]
 | Command   | Description                                                                      |
 | :-------- | :------------------------------------------------------------------------------- |
 | `run`     | Starts the `paqet` client or server proxy. This is the main operational command. |
+| `check`   | Validates a config (users, outbounds, rules) and shows where a connection would go. |
 | `secret`  | Generates a new, cryptographically secure secret key.                            |
 | `ping`    | Sends a single test packet to the server to verify connectivity .                |
 | `dump`    | A diagnostic tool similar to `tcpdump` that captures and decodes packets.        |
@@ -235,6 +236,34 @@ paqet uses unified YAML configuration for client and server. The `role` field mu
 
 - [`example/client.yaml.example`](example/client.yaml.example) - Client configuration reference
 - [`example/server.yaml.example`](example/server.yaml.example) - Server configuration reference
+- [`example/access.yaml.example`](example/access.yaml.example) - Server users, outbounds and routing rules
+
+### Multiple Users and Per-User Routing
+
+A server can be shared: each user gets their own key, and each user's connections can leave the server a different way. For example, your own traffic goes out directly while friends go out through a VPN such as Proton, so the server's address is not the one sites see for their traffic.
+
+```yaml
+# in the server config, or in a file named by access_file (reloadable)
+users:
+  - {name: ali, outbound: direct}                   # no key: transport.kcp.key
+  - {name: reza, key: "<paqet secret>", outbound: proton}
+outbounds:
+  - {name: proton, type: direct, interface: wg-proton, dns: "10.2.0.1:53"}
+  - {name: xray, type: socks5, addr: "127.0.0.1:10808", username: "{user}"}
+rules:
+  - {port: [25, 465, 587], outbound: block}
+  - {users: [reza], domain: [".ir"], outbound: direct}
+```
+
+- **Users** are told apart by key, so clients need no change: a friend runs a normal paqet client with their key. Keys must be distinct, and server and clients must use `transport.kcp.block: aes-128-gcm`, the authenticated cipher. If `transport.kcp.key` is set and no user uses it, it is still accepted as the user `default`, so existing clients keep working when you add users.
+- **Outbounds**: `direct` (optionally with `interface`, `mark`, `source` and `dns`; interface and mark are Linux only), `socks5` (TCP and UDP), `http` (CONNECT, TCP only) and `block`. `direct` and `block` always exist.
+- **Rules** are checked in order and the first match wins; they match on `users`, `network`, `domain`, `ip` (`private` for local ranges), `port`, and send to an `outbound` and/or `redirect` to another `host:port`. Unmatched connections use the user's outbound. Rules see the destination as the client sent it: `domain` matches only names and `ip` only addresses, so `ip: [private]` does not stop a name that resolves to a private address. Block those with a host firewall (paqctl's egress guard does).
+- **Reload** with `SIGHUP`: users, outbounds and rules change without dropping anyone. Sessions of removed users (or users whose key changed) are closed. An invalid file is rejected and the running configuration stays. Check first with `paqet check -c config.yaml`, and see a decision with `paqet check -c config.yaml -r "reza tcp example.com:443"`. Switching between single-key and multi-user mode needs a restart.
+- With `log.stats_interval`, the server also logs sessions and traffic per user.
+
+For a VPN outbound, bring the VPN up as an interface that carries nothing by default. For a WireGuard config (Proton and most providers offer one), add `Table = off` under `[Interface]`, delete the `DNS =` line (wg-quick would point the host's resolver into a tunnel it does not route) and give the outbound that DNS server as `dns:` instead, and add `PersistentKeepalive = 25` under `[Peer]`. Then point an outbound at it with `interface:`: if the tunnel goes down, connections through it fail instead of leaving from the server's own address. `mark:` with `ip rule add fwmark <mark> table <n>` works too, but add `unreachable default` to that table so traffic does not fall back to the main table. A full-tunnel config would move the whole server, including your SSH and the paqet listener, into the VPN.
+
+The server identifies a client by its first packet, trying each user's key (about 0.2 µs per user); after that, packets cost the same as in single-key mode. Packets that need those trials draw on a budget (50,000 key trials a second), so a flood of invalid packets cannot take more than a sliver of the CPU. An IP that authenticated in the last day tries its last user first, outside the budget, so returning clients connect even during a flood; the server logs a warning when the budget runs out.
 
 ### Encryption Modes
 

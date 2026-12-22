@@ -2,33 +2,31 @@ package server
 
 import (
 	"context"
-	"net"
-	"time"
 
 	"paqet/internal/flog"
 	"paqet/internal/pkg/buffer"
 	"paqet/internal/protocol"
+	"paqet/internal/route"
 	"paqet/internal/tnet"
 )
 
-func (s *Server) handleTCPProtocol(ctx context.Context, strm tnet.Strm, p *protocol.Proto) {
-	flog.Infof("accepted TCP stream %d: %s -> %s", strm.SID(), strm.RemoteAddr(), p.Addr.String())
-	s.handleTCP(ctx, strm, p.Addr.String())
-}
-
-func (s *Server) handleTCP(ctx context.Context, strm tnet.Strm, addr string) {
-	dialer := &net.Dialer{Timeout: 8 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+func (s *Server) handleTCPProtocol(ctx context.Context, strm tnet.Strm, p *protocol.Proto, user string) {
+	addr := p.Addr.String()
+	d, ok := s.routeFor(strm, user, route.TCP, addr)
+	if !ok {
+		return
+	}
+	conn, err := d.Outbound.DialTCP(ctx, user, d.Addr)
 	if err != nil {
-		flog.Errorf("failed to establish TCP connection to %s for stream %d: %v", addr, strm.SID(), err)
+		logDialError(strm, route.TCP, d, err)
 		return
 	}
 	defer func() {
 		conn.Close()
-		flog.Debugf("closed TCP connection %s for stream %d", addr, strm.SID())
+		flog.Debugf("closed TCP connection %s for stream %d", d.Addr, strm.SID())
 	}()
 
 	if err := buffer.Relay(ctx, conn, strm); err != nil {
-		flog.Errorf("TCP stream %d failed for %s -> %s: %v", strm.SID(), conn.RemoteAddr(), addr, err)
+		flog.Errorf("TCP stream %d failed for %s -> %s: %v", strm.SID(), conn.RemoteAddr(), d.Addr, err)
 	}
 }

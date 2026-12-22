@@ -71,6 +71,29 @@ func TestExamplesHaveNoUnknownKeys(t *testing.T) {
 	}
 }
 
+func TestAccessExampleIsValid(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "example", "access.yaml.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a Access
+	if err := yaml.UnmarshalWithOptions(data, &a, yaml.DisallowUnknownField()); err != nil {
+		t.Fatal(err)
+	}
+	if !socketOptsSupported {
+		for i := range a.Outbounds {
+			a.Outbounds[i].Interface, a.Outbounds[i].Mark = "", 0
+		}
+	}
+	k := &KCP{Block_: "aes-128-gcm", Key: "main"}
+	if err := k.Init("server"); err != nil {
+		t.Fatal(err)
+	}
+	if errs := ValidateAccess(&a, k); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+}
+
 func TestKCPInit(t *testing.T) {
 	k := &KCP{Key: "secret"}
 	if err := k.Init("client"); err != nil {

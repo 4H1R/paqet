@@ -19,6 +19,10 @@ type Conf struct {
 	Network   Network   `yaml:"network"`
 	Server    Server    `yaml:"server"`
 	Transport Transport `yaml:"transport"`
+
+	// Server only: users, outbounds and rules, inline and/or in AccessFile.
+	Access     `yaml:",inline"`
+	AccessFile Paths `yaml:"access_file"` // one path or a list
 }
 
 func LoadFromFile(path string) (*Conf, error) {
@@ -42,6 +46,14 @@ func LoadFromFile(path string) (*Conf, error) {
 	validRoles := []string{"client", "server"}
 	if !slices.Contains(validRoles, conf.Role) {
 		return nil, fmt.Errorf("role must be 'client' or 'server'")
+	}
+
+	for _, path := range conf.AccessFile {
+		a, err := loadAccessFile(path)
+		if err != nil {
+			return nil, err
+		}
+		conf.Access.merge(a)
 	}
 
 	conf.setDefaults()
@@ -88,7 +100,15 @@ func (c *Conf) validate() error {
 	}
 
 	allErrors = append(allErrors, c.Network.validate()...)
+	if c.Role == "server" && c.Access.Enabled() && c.Transport.KCP != nil {
+		c.Transport.KCP.keyOptional = true
+	}
 	allErrors = append(allErrors, c.Transport.validate()...)
+	if c.Role == "server" {
+		allErrors = append(allErrors, c.Access.validate(c.Transport.KCP)...)
+	} else if c.Access.HasRouting() || len(c.AccessFile) > 0 {
+		allErrors = append(allErrors, fmt.Errorf("users, outbounds, rules and access_file are server settings"))
+	}
 	c.warnOversizedPackets()
 	if c.Role == "server" {
 		allErrors = append(allErrors, c.Listen.validate()...)

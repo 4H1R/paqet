@@ -108,3 +108,8 @@ transport:
 # sudo iptables -t mangle -A OUTPUT -p tcp --sport 9999 --tcp-flags RST RST -j DROP
 #
 # Replace 9999 with your actual listen port.
+
+# Multi-user mode and per-user routing (optional): users with their own keys,
+# outbounds (direct, VPN interface, SOCKS5/HTTP proxy) and rules. See
+# access.yaml.example. They can be written here or in a separate file:
+# access_file: "/etc/paqet/access.yaml"

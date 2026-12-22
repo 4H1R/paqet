@@ -2,30 +2,28 @@ package server
 
 import (
 	"context"
-	"net"
-	"time"
 
 	"paqet/internal/flog"
 	"paqet/internal/pkg/buffer"
 	"paqet/internal/protocol"
+	"paqet/internal/route"
 	"paqet/internal/tnet"
 )
 
-func (s *Server) handleUDPProtocol(ctx context.Context, strm tnet.Strm, p *protocol.Proto) {
-	flog.Infof("accepted UDP stream %d: %s -> %s", strm.SID(), strm.RemoteAddr(), p.Addr.String())
-	s.handleUDP(ctx, strm, p.Addr.String())
-}
-
-func (s *Server) handleUDP(ctx context.Context, strm tnet.Strm, addr string) {
-	dialer := &net.Dialer{Timeout: 8 * time.Second}
-	conn, err := dialer.DialContext(ctx, "udp", addr)
+func (s *Server) handleUDPProtocol(ctx context.Context, strm tnet.Strm, p *protocol.Proto, user string) {
+	addr := p.Addr.String()
+	d, ok := s.routeFor(strm, user, route.UDP, addr)
+	if !ok {
+		return
+	}
+	conn, err := d.Outbound.DialUDP(ctx, user, d.Addr)
 	if err != nil {
-		flog.Errorf("failed to establish UDP connection to %s for stream %d: %v", addr, strm.SID(), err)
+		logDialError(strm, route.UDP, d, err)
 		return
 	}
 	defer func() {
 		conn.Close()
-		flog.Debugf("closed UDP connection %s for stream %d", addr, strm.SID())
+		flog.Debugf("closed UDP connection %s for stream %d", d.Addr, strm.SID())
 	}()
 
 	errChan := make(chan error, 2)
@@ -35,7 +33,7 @@ func (s *Server) handleUDP(ctx context.Context, strm tnet.Strm, addr string) {
 	select {
 	case err := <-errChan:
 		if err != nil {
-			flog.Errorf("UDP stream %d failed for %s -> %s: %v", strm.SID(), conn.RemoteAddr(), addr, err)
+			flog.Errorf("UDP stream %d failed for %s -> %s: %v", strm.SID(), conn.RemoteAddr(), d.Addr, err)
 		}
 	case <-ctx.Done():
 	}

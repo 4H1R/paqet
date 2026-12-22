@@ -15,6 +15,14 @@ type Conn struct {
 	PacketConn *socket.PacketConn
 	UDPSession *kcp.UDPSession
 	Session    *smux.Session
+	User       *User // multi-user servers: who opened the session
+}
+
+func (c *Conn) UserName() string {
+	if c.User == nil {
+		return ""
+	}
+	return c.User.Name
 }
 
 func (c *Conn) OpenStrm() (tnet.Strm, error) {
