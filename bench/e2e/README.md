@@ -125,6 +125,34 @@ collected every 2 minutes, which is why RSS only drops by the 300 s mark).
 | decode one frame | ~107 ns | ~4 ns |
 | `addr.String()` per received packet (kcp-go Listener) | 56 ns, 3 allocs | cached, 0 allocs |
 
+## Rate-based send window
+
+Measured 2026-12-22 with the production settings (`PQ_PROFILE=prod`: fast2,
+aes-128-gcm, MTU 1300, windows 2048), 8 connections and 8 streams. `old` is
+v1.0.0-alpha.22, `new` the rate-based window (see
+`third_party/kcp-go/PATCHES.md`). Emulated links, 116 ms round trip, libpcap
+backend, median of 2-3 runs of 8 s:
+
+| link | | old | new |
+|---|---|---:|---:|
+| 550 Mbit/s | download | 265 Mbit/s | 346 Mbit/s |
+| | upload | 376 Mbit/s | 488 Mbit/s |
+| | server CPU, download | 70.9 s/GB | 35.6 s/GB |
+| | retransmits, download | 16,800/s | 20/s |
+| | echo round trip during a download, p50 / p99 | 536 / 1,026 ms | 167 / 234 ms |
+| 30 Mbit/s | download | 17 Mbit/s | 27 Mbit/s |
+| | echo round trip during a download, p50 | ~5,900 ms | ~500 ms |
+
+One stream on one connection is unchanged (about 167 Mbit/s), limited by the
+window. On the plain veth pair with the default backend, the download went from
+about 1,380 to 1,960 Mbit/s: the old server overran its own capture buffer.
+
+An emulated link is not the Internet: these numbers have not been confirmed on
+a real path yet. `hel*` and `slow` runs need the `*-libpcap` variants. netem
+releases the transmit ring's slots while it still holds the packets, so the
+default backend would overwrite packets in flight and show losses that no real
+network has. Earlier `hel` results were wrong for that reason.
+
 ## Follow-up changes
 
 Measured the same way, each against the commit before it (median of 3

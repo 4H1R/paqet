@@ -3,13 +3,14 @@
 
 Usage (root, Linux): bench.py SUITE [REPS] [SECS] [VARIANTS]
   SUITE: lan:single | wan:single | lan:multi | idle:N | idleheap:N | profile:lan:up|down
-         hel:prod | hel-loss:prod | hel-jitter:prod | lat:NET
+         hel:prod | hel-loss:prod | hel-jitter:prod | slow:prod | lat:NET
 
 The hel* links emulate the Helsinki server path (116 ms RTT, ~550 Mbit/s
 bottleneck with a finite queue). Environment knobs:
   PQ_PROFILE=prod      KCP settings of the production servers (fast2, aes-128-gcm,
                        MTU 1300, wnd 2048, smux 8 MiB, server sockbuf 16 MiB)
   PQ_WND=1024          sndwnd/rcvwnd for PQ_PROFILE=prod (default 2048)
+  PQ_NOCONGESTION=1    congestion setting for PQ_PROFILE=prod (default: the preset's)
   PQ_DIRS=down         directions to run (default up,down)
   PQ_SERVER_CPUS=2     pin the paqet server to these CPUs (taskset list)
   PQ_SERVER_CPUMAX=50  cap the paqet server at this % of one CPU (cgroup v2)
@@ -50,13 +51,28 @@ def sh(cmd, check=True):
 def setup_net(delay_ms=0, loss=0.0, rate=None, limit=100000, jitter_ms=0):
     sh("ip netns del pqc", check=False)
     sh("ip netns del pqs", check=False)
+    sh("ip netns del pqr", check=False)
     sh("ip netns add pqc && ip netns add pqs")
-    sh("ip link add vc netns pqc type veth peer name vs netns pqs")
+    # A long link is emulated on a bridge between the two endpoints, never on
+    # their own interfaces. netem releases the sender's TX ring slots while it
+    # still holds the packets, so paqet would overwrite packets that are "in
+    # flight" and the results would show losses no real network has.
+    hop = bool(delay_ms or loss or rate)
+    if hop:
+        sh("ip netns add pqr")
+        sh("ip link add vc netns pqc type veth peer name rc netns pqr")
+        sh("ip link add vs netns pqs type veth peer name rs netns pqr")
+        sh("ip -n pqr link add br0 type bridge && ip -n pqr link set br0 up")
+        for dev in ("rc", "rs"):
+            sh(f"ip -n pqr link set {dev} master br0 up")
+    else:
+        sh("ip link add vc netns pqc type veth peer name vs netns pqs")
     sh("ip -n pqc addr add 10.77.0.1/24 dev vc && ip -n pqs addr add 10.77.0.2/24 dev vs")
     for ns, dev in (("pqc", "vc"), ("pqs", "vs")):
         sh(f"ip -n {ns} link set lo up && ip -n {ns} link set {dev} up")
-        if delay_ms or loss or rate:
-            q = f"ip netns exec {ns} tc qdisc add dev {dev} root netem limit {limit}"
+        if hop:
+            out = "rs" if ns == "pqc" else "rc"  # where this end's packets leave the hop
+            q = f"ip netns exec pqr tc qdisc add dev {out} root netem limit {limit}"
             if delay_ms:
                 q += f" delay {delay_ms}ms"
                 if jitter_ms:
@@ -98,7 +114,11 @@ def kcp_block(role):
 """
     # The production servers' settings. PQ_WND overrides both windows.
     wnd = int(os.environ.get("PQ_WND", "2048"))
-    return f"""    mode: fast2
+    mode = "fast2"
+    if nc := os.environ.get("PQ_NOCONGESTION"):
+        # fast2 spelled out, with another congestion setting.
+        mode = f"manual\n    nodelay: 1\n    interval: 20\n    resend: 2\n    acknodelay: true\n    nocongestion: {nc}"
+    return f"""    mode: {mode}
     key: bench-key-0123456789
     block: aes-128-gcm
     mtu: 1300
@@ -270,10 +290,13 @@ def latency_run(variant, net, conns, secs, rep):
         for p in (echo, ip3):
             p.kill()
             p.wait()
-        sh("pkill -x iperf3", check=False)
+        sh("ip netns pids pqs | xargs -r kill", check=False)
         time.sleep(0.3)
 
+# The hop still sees the sender's ring memory, so runs over an emulated link
+# need a backend that copies on send: use the *-libpcap variants there.
 VARIANTS = {
+    "old-libpcap": ("paqet-old", {"backend": "libpcap"}),
     "new-pprof": ("paqet-new-pprof", None),
     "old": ("paqet-old", None),
     "new-libpcap": ("paqet-new", {"backend": "libpcap"}),
@@ -336,7 +359,7 @@ def iperf_run(variant, net, conns, streams, reverse, secs, rep, profile=None):
         srv.stop()
         ip3.kill()
         ip3.wait()
-        sh("pkill -x iperf3", check=False)
+        sh("ip netns pids pqs | xargs -r kill", check=False)
         time.sleep(0.3)
 
 
@@ -413,6 +436,8 @@ def main():
         # packets are in flight at this rate, so 4500 leaves a ~30 ms queue.
         "hel": dict(delay_ms=58, rate="550mbit", limit=4500),
         "hel-loss": dict(delay_ms=58, rate="550mbit", limit=4500, loss=0.5),
+        # A slow home line on the same path, with ~200 ms of queue.
+        "slow": dict(delay_ms=58, rate="30mbit", limit=750),
         # 1 ms jitter reorders packets that are close together.
         "hel-jitter": dict(delay_ms=58, rate="550mbit", limit=4500, jitter_ms=1),
     }
