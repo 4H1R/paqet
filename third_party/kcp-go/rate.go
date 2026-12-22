@@ -16,7 +16,7 @@ package kcp
 import "slices"
 
 const (
-	rateCwndMin  = 128 // packets; small enough not to flood a slow path
+	rateCwndMin  = 32  // packets; sessions add up, and 8 of them share a slow home line
 	rateCwndInit = 256 // packets in flight before the first measurement
 
 	rateRoundMin  = 20 // ms; shortest measurement round
