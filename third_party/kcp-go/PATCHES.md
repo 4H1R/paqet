@@ -17,7 +17,10 @@ trip plus a small allowance. `rate.go` measures the delivery rate and the
 minimum round-trip time, doubles until the rate stops growing, then probes for
 more bandwidth one round in eight. It backs off when a queue stands or when
 loss rises clearly above the path's usual level; steady random loss does not
-slow it down. `sndwnd` and the peer's window stay the upper bounds.
+slow it down. Delay and loss that other traffic causes do not go away by
+sending less, so a cut never goes below 80% of the best rate of the last 40
+rounds, and bandwidth is probed now and then even while congested; without
+this the window shrinks round after round and stays small. `sndwnd` and the peer's window stay the upper bounds.
 
 With `nc = 2` only:
 

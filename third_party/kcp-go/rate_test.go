@@ -16,6 +16,11 @@ type simLink struct {
 	delay int     // one-way, ms
 	loss  float64 // random loss after the queue, 0..1
 
+	// Trouble this sender did not cause and cannot cure by slowing down.
+	// Both change every 150 ms, half of the time to zero.
+	swing     int     // ms; delay added by other traffic, up to this much
+	burstLoss float64 // loss while a burst lasts
+
 	queue  []simPacket
 	credit float64
 	drops  int
@@ -61,7 +66,7 @@ func simulate(t *testing.T, c simConfig) (res simResult) {
 		link := c.link
 		flows := make([]*simFlow, c.flows)
 		var fwd, back []simPacket // in the delay line
-		now := 0
+		now, added, burst, lastAt := 0, 0, 0.0, 0
 		for i := range flows {
 			f := &simFlow{}
 			f.snd = NewKCP(uint32(i+1), func(b []byte, size int) {
@@ -111,6 +116,15 @@ func simulate(t *testing.T, c simConfig) (res simResult) {
 					f.rcv.flush(IKCP_FLUSH_FULL)
 				}
 			}
+			if now%150 == 0 {
+				added, burst = 0, 0
+				if link.swing > 0 && rng.IntN(2) == 0 {
+					added = rng.IntN(link.swing + 1)
+				}
+				if rng.IntN(2) == 0 {
+					burst = link.burstLoss
+				}
+			}
 			for link.credit += link.rate; link.credit >= 1; link.credit-- {
 				if len(link.queue) == 0 {
 					link.credit = 0
@@ -118,10 +132,11 @@ func simulate(t *testing.T, c simConfig) (res simResult) {
 				}
 				p := link.queue[0]
 				link.queue = link.queue[1:]
-				if link.loss > 0 && rng.Float64() < link.loss {
+				if l := link.loss + burst; l > 0 && rng.Float64() < l {
 					continue
 				}
-				p.at = now + link.delay
+				p.at = max(lastAt, now+link.delay+added) // no reordering
+				lastAt = p.at
 				fwd = append(fwd, p)
 			}
 			link.maxQ = max(link.maxQ, len(link.queue))
@@ -221,6 +236,105 @@ func TestRateRandomLoss(t *testing.T) {
 	}
 }
 
+// Delay and loss that come and go without this sender's doing must not talk
+// it down round after round: it has to keep its speed for as long as it runs.
+func TestRateHoldsThroughForeignCongestion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		swing int
+		burst float64
+		min   float64
+	}{{"delay", 40, 0, 0.75}, {"loss", 0, 0.08, 0.70}, {"both", 40, 0.08, 0.65}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := helsinki()
+			c.link.swing, c.link.burstLoss = tc.swing, tc.burst
+			c.warmup, c.ms = 110000, 10000
+			check(t, simulate(t, c), tc.min, 0.25, 40)
+		})
+	}
+}
+
+// The same with an application that pauses: nothing may be left over from the
+// earlier bursts that slows down the next one.
+func TestRateHoldsThroughPauses(t *testing.T) {
+	t.Parallel()
+	c := helsinki()
+	c.link.swing, c.link.burstLoss = 40, 0.08
+	c.event = func(now int, _ *simLink, f []*simFlow) {
+		for _, x := range f {
+			x.idle = now < 60000 && now%12000 > 6000
+		}
+	}
+	c.warmup, c.ms = 60000, 8000
+	check(t, simulate(t, c), 0.65, 0.25, 40)
+}
+
+// A flow whose estimates are far too low must recover, both while it keeps
+// sending next to healthy flows and after a pause.
+func TestRateRecoversFromLowEstimate(t *testing.T) {
+	t.Parallel()
+	for _, pause := range []bool{false, true} {
+		c := helsinki()
+		c.link.swing = 20
+		c.event = func(now int, _ *simLink, f []*simFlow) {
+			for _, x := range f[1:] {
+				if now == 5000 {
+					r := &x.snd.rate
+					r.cwnd, r.cycle = rateCwndMin, 0
+					for i := range r.bw {
+						r.bw[i], r.extra[i] = 0.3, 0
+					}
+					for i := range r.long {
+						r.long[i] = 0.3
+					}
+				}
+				x.idle = pause && now >= 5000 && now < 11000
+			}
+		}
+		c.warmup, c.ms = 20000, 8000
+		if pause {
+			c.warmup = 13000
+		}
+		r := simulate(t, c)
+		check(t, r, 0.80, 0.10, 40)
+		for i, f := range r.flows {
+			if share := float64(f.got) / float64(mean(r.flows)); share < 0.25 {
+				t.Errorf("pause=%v: flow %d got %.2f of the mean", pause, i, share)
+			}
+		}
+	}
+}
+
+// Light traffic, such as a session that only carried a few small requests,
+// says nothing about the speed of the path. The first big transfer after it
+// must start like on a new session.
+func TestRateLightTrafficFirst(t *testing.T) {
+	t.Parallel()
+	c := helsinki()
+	c.link.swing = 40
+	c.event = func(now int, _ *simLink, f []*simFlow) {
+		for i, x := range f {
+			x.idle = now < 20000
+			if x.idle && (now+i*50)%700 == 0 {
+				x.snd.Send(make([]byte, 3000))
+				x.snd.flush(IKCP_FLUSH_INCREMENTAL)
+			}
+		}
+	}
+	c.warmup, c.ms = 21000, 4000
+	check(t, simulate(t, c), 0.70, 0.10, 40)
+}
+
+func mean(flows []*simFlow) int {
+	n := 0
+	for _, f := range flows {
+		n += f.got
+	}
+	return n / len(flows)
+}
+
 func TestRateShortPath(t *testing.T) {
 	t.Parallel()
 	for _, ackNoDelay := range []bool{true, false} {
@@ -234,7 +348,9 @@ func TestRateShallowQueue(t *testing.T) {
 	t.Parallel()
 	c := helsinki()
 	c.link.limit = 300 // 6 ms
-	check(t, simulate(t, c), 0.70, 0.10, 6)
+	// Probing overflows a queue this short now and then. Without a rate
+	// limit (nc = 1) more than half of all packets are resent here.
+	check(t, simulate(t, c), 0.65, 0.35, 6)
 }
 
 func TestRateFindsNewBandwidth(t *testing.T) {

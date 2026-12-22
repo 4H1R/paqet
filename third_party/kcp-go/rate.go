@@ -30,6 +30,10 @@ const (
 	rateLossMax     = 0.15  // most steady loss made up for
 	rateLossSlack   = 0.02  // resent share above the usual taken as noise
 	rateShareRounds = 4     // rounds averaged for a flow's share when congested
+	rateLong        = 40    // rounds the long-term best delivery rate is kept for
+	rateCutFloor    = 0.8   // congestion never cuts below this share of that rate
+	rateForceProbe  = 16    // busy rounds after which bandwidth is probed even if congested
+	rateStale       = 5000  // ms without a busy round after which a low estimate is dropped
 	rateMinRTTAge   = 10000 // ms after which the minimum RTT must be refreshed
 	rateRTTProbeLen = 200   // ms of reduced window to refresh it
 
@@ -64,6 +68,16 @@ type rateCtl struct {
 	idx       int
 	nloss     int
 	usualLoss float64 // lowest of loss, up to rateLossMax
+
+	// Delay and loss may have causes that sending less does not cure: other
+	// traffic, a bad radio link. Then each cut only lowers the delivery rate,
+	// which would justify the next one, down to the smallest window. The best
+	// rate of the last few seconds limits how far that can go, and probing
+	// goes on while congested, so the rate can climb back.
+	long       [rateLong]float64
+	nlong      int
+	busyTs     uint32 // end of the last busy round
+	sinceProbe int    // busy rounds since congestion was last ignored
 
 	// Startup: the window doubles every round until the rate stops growing.
 	full   bool
@@ -193,6 +207,15 @@ func (r *rateCtl) endRound(now, elapsed uint32) {
 	if !r.busy && bw <= r.maxBw() {
 		return
 	}
+	if r.busy {
+		if r.full && now-r.busyTs >= rateStale && r.cwnd < rateCwndInit {
+			// An old, low estimate must not hold back new traffic: start
+			// like a new session.
+			r.full, r.fullBw, r.stall, r.cycle, r.sinceProbe = false, 0, 0, 0, 0
+			r.room = rateRoomMax
+		}
+		r.busyTs = now
+	}
 	r.idx = (r.idx + 1) % rateRounds
 	r.bw[r.idx], r.extra[r.idx] = bw, 0
 	top := r.maxBw()
@@ -203,21 +226,33 @@ func (r *rateCtl) endRound(now, elapsed uint32) {
 		} else if r.busy {
 			r.stall++
 		}
-		// A standing queue means the path is full.
-		r.full = r.stall >= 3 || queued
+		// A standing queue means the path is full, but only if this sender can
+		// have filled it: light traffic sees other delays too.
+		r.full = r.stall >= 3 || queued && r.busy
 		return
 	}
 	if !r.busy {
 		return
 	}
-	if r.lossy(loss) || queued {
+	r.long[r.nlong%rateLong] = bw
+	r.nlong++
+	congested := r.lossy(loss) || queued
+	if r.sinceProbe++; r.sinceProbe > rateForceProbe {
+		// Long enough for one probe, whatever the path looks like.
+		congested = false
+		if r.sinceProbe > rateForceProbe+rateRounds+2 {
+			r.sinceProbe = 0
+		}
+	}
+	if congested {
 		// Flows sharing a bottleneck each remember their best round, and
 		// together those exceed what it can carry. Settle for what this flow
-		// actually gets; probing finds more if there is any.
+		// actually gets, within limits (see long).
 		share := 0.0
 		for i := range rateShareRounds {
 			share += r.bw[(r.idx+rateRounds-i)%rateRounds] / rateShareRounds
 		}
+		share = max(share, rateCutFloor*slices.Max(r.long[:]))
 		for i := range r.bw {
 			r.bw[i] = min(r.bw[i], share)
 		}
