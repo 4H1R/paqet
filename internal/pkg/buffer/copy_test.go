@@ -200,9 +200,35 @@ func TestCopyTSocketEOFWithoutData(t *testing.T) {
 	}
 }
 
+func TestRelayHalfClose(t *testing.T) {
+	// a sends a request and shuts down its write side; the reply that b
+	// sends afterwards must still arrive.
+	a1, a2 := tcpPair(t)
+	b1, b2 := tcpPair(t)
+	done := make(chan error, 1)
+	go func() { done <- Relay(context.Background(), a2, b1) }()
+	go func() {
+		req, _ := io.ReadAll(b2)
+		time.Sleep(50 * time.Millisecond)
+		b2.Write(append([]byte("got "), req...))
+		b2.Close()
+	}()
+	a1.Write([]byte("hello"))
+	a1.CloseWrite()
+	a1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if got, err := io.ReadAll(a1); err != nil || string(got) != "got hello" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRelayUnblocksOtherDirection(t *testing.T) {
-	// a's peer closes; Relay must return even though nothing ever arrives
-	// on b, and must close b so its peer sees EOF.
+	// a's peer is gone and b's peer never answers: Relay must pass the EOF on
+	// at once, and return after the half-close idle time.
+	defer func(d time.Duration) { halfCloseIdle = d }(halfCloseIdle)
+	halfCloseIdle = 200 * time.Millisecond
 	a1, a2 := tcpPair(t)
 	b1, b2 := tcpPair(t)
 	done := make(chan error, 1)

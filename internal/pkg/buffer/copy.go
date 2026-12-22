@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -136,19 +137,64 @@ func Relay(ctx context.Context, a, b io.ReadWriter) error {
 	var (
 		once  sync.Once
 		first error
+		done  = make(chan struct{})
 	)
 	finish := func(err error) {
 		once.Do(func() {
 			first = err
 			closeRW(a)
 			closeRW(b)
+			close(done)
 		})
 	}
 	defer context.AfterFunc(ctx, func() { finish(nil) })()
 
-	go func() { finish(CopyT(a, b)) }()
-	finish(CopyT(b, a))
+	var (
+		moved atomic.Uint64 // writes in either direction
+		ended atomic.Int32
+	)
+	run := func(dst, src io.ReadWriter) {
+		err := CopyT(&countWriter{dst, &moved}, src)
+		cw, ok := dst.(interface{ CloseWrite() error })
+		if err != nil || !ok || ended.Add(1) == 2 || cw.CloseWrite() != nil {
+			finish(err)
+			return
+		}
+		// Half closed. A peer that is gone looks the same as one that only
+		// finished sending, so end once the other direction goes quiet.
+		tick := time.NewTicker(halfCloseIdle)
+		defer tick.Stop()
+		for last := moved.Load(); ; {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				n := moved.Load()
+				if n == last {
+					finish(nil)
+					return
+				}
+				last = n
+			}
+		}
+	}
+	go run(a, b)
+	run(b, a)
 	return first
+}
+
+// halfCloseIdle ends a half-closed relay after 1-2 periods without data.
+var halfCloseIdle = 30 * time.Second
+
+type countWriter struct {
+	io.Writer
+	n *atomic.Uint64
+}
+
+func (w *countWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	w.n.Add(1)
+	return n, err
 }
 
 func closeRW(rw io.ReadWriter) {
