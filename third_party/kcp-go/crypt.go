@@ -96,6 +96,11 @@ func NewAESGCMCrypt(key []byte) (BlockCrypt, error) {
 		return nil, err
 	}
 
+	// paqet patch: see gcm_table.go.
+	if !hasFastGCM() {
+		return &aeadCrypt{newTableGCM(block)}, nil
+	}
+
 	aesgcm, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, err
