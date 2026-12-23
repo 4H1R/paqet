@@ -153,6 +153,34 @@ releases the transmit ring's slots while it still holds the packets, so the
 default backend would overwrite packets in flight and show losses that no real
 network has. Earlier `hel` results were wrong for that reason.
 
+## Larger windows, pacing, shared ACKs
+
+Measured 2026-12-23 on the same machine. `old` is v1.0.0-alpha.24 with the
+production settings above (windows 2048, 4 MiB per stream), `new` has windows
+of 8192, 16 MiB per stream and 128 MiB per session, more than the defaults
+(8 / 64 MiB). 8 connections, emulated link of 700 Mbit/s and 90 ms round
+trip, median of 2 runs of 6 s:
+
+| link | | old | new |
+|---|---|---:|---:|
+| clean | download, 1 stream | 221 Mbit/s | 562 Mbit/s |
+| | download, 8 streams | 622 Mbit/s | 664 Mbit/s |
+| | upload, 8 streams | 635 Mbit/s | 669 Mbit/s |
+| 0.5% loss | download, 1 stream | 114 Mbit/s | 401 Mbit/s |
+| 20% loss | download, 8 streams | 345 Mbit/s | 497 Mbit/s |
+| client without PCLMULQDQ | download, 8 streams | 491 Mbit/s | 662 Mbit/s |
+| | upload, 8 streams | 346 Mbit/s | 647 Mbit/s |
+| | client CPU, upload | 23.3 s/GB | 11.4 s/GB |
+| 30 Mbit/s | download, 8 streams | 27 Mbit/s | 27 Mbit/s |
+
+- With 8 streams the median echo round trip under load falls (191 to 135 ms
+  for the download), but p99 rises somewhat (375 to 413 ms).
+- One stream is limited by its buffer: 265, 286 and 557 Mbit/s with 4, 8 and
+  16 MiB. The default stays at 8 MiB to spare small servers.
+- Old and new builds work together in both directions.
+- Virtual machines with a generic CPU model often have AES but no PCLMULQDQ;
+  Go's AES-GCM then runs at about 60 MB/s. Check `/proc/cpuinfo`.
+
 ## Follow-up changes
 
 Measured the same way, each against the commit before it (median of 3
