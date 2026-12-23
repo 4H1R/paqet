@@ -45,6 +45,8 @@ func (r *fakeRx) next() ([]byte, error) {
 	}
 }
 
+func (r *fakeRx) pending() bool { return len(r.frames) > 0 }
+
 func (r *fakeRx) drops() uint64 { return r.dropped.Load() }
 
 func (r *fakeRx) wake() {

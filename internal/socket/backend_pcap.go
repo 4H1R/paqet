@@ -84,6 +84,9 @@ func (r *pcapRx) next() ([]byte, error) {
 	return data, err
 }
 
+// pending is unknown: pcap has no way to look ahead.
+func (r *pcapRx) pending() bool { return false }
+
 func (r *pcapRx) drops() uint64 {
 	s, err := r.h.Stats()
 	if err != nil {

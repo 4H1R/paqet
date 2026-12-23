@@ -362,6 +362,12 @@ func (c pushUserConn) SetPacketReceiver(fn func(b []byte, addr net.Addr, err err
 	})
 }
 
+// MorePending passes on what the socket knows, see socket.PacketConn.
+func (c pushUserConn) MorePending() bool {
+	p, ok := c.inner.(interface{ MorePending() bool })
+	return ok && p.MorePending()
+}
+
 func (c *userConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	u := c.UserOf(addr)
 	if u == nil || len(p)+u.Overhead > maxWire {

@@ -63,7 +63,7 @@ func TestAFPacketLoopback(t *testing.T) {
 			}
 
 			next := map[int]int{}
-			total := 0
+			total, pending := 0, 0
 			deadline := time.Now().Add(5 * time.Second)
 			for total < flows*perFlow && time.Now().Before(deadline) {
 				err := h.read(func(p []byte, from *Addr) {
@@ -74,6 +74,12 @@ func TestAFPacketLoopback(t *testing.T) {
 					}
 					next[f]++
 					total++
+					if rx.pending() {
+						pending++
+						if total == flows*perFlow {
+							t.Error("a frame is pending after the last one")
+						}
+					}
 				})
 				if err != nil && !skippable(err) {
 					t.Fatal(err)
@@ -81,6 +87,9 @@ func TestAFPacketLoopback(t *testing.T) {
 			}
 			if total != flows*perFlow {
 				t.Fatalf("received %d of %d frames", total, flows*perFlow)
+			}
+			if pending == 0 {
+				t.Error("a burst was read, but no frame was ever pending")
 			}
 			if d := rx.drops(); d != 0 {
 				t.Errorf("kernel dropped %d frames", d)

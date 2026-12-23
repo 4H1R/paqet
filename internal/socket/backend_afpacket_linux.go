@@ -177,6 +177,14 @@ func (r *ringRx) next() ([]byte, error) {
 	return r.ring[base+start : base+end : base+end], nil
 }
 
+func (r *ringRx) pending() bool {
+	i := r.idx
+	if r.held {
+		i = (i + 1) % r.nframes
+	}
+	return atomic.LoadUint32(&frameHdr(r.ring, i).Status)&unix.TP_STATUS_USER != 0
+}
+
 func (r *ringRx) drops() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()

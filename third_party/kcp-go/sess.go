@@ -170,6 +170,11 @@ type (
 		writeDelay                  bool                   // delay kcp.flush() for Write() for bulk transfer
 		dup                         atomic.Int64           // duplicate UDP packets (testing only)
 
+		// paqet patch, see batchPusher. Only the pusher's callback uses these.
+		morePending func() bool // client sessions: another packet is waiting
+		holdAcks    bool        // set per packet: its ACK may wait for the next packet
+		acksHeld    bool        // in Listener.heldAcks
+
 		// notifications
 		readEvent  chan struct{} // notify Read() can be called without blocking
 		writeEvent chan struct{} // notify Write() can be called without blocking
@@ -305,6 +310,7 @@ func newUDPSession(conv uint32, dataShards, parityShards int, l *Listener, conn 
 
 	if sess.l == nil { // it's a client connection
 		if pp, ok := conn.(PacketPusher); ok {
+			sess.morePending = morePendingOf(conn)
 			pp.SetPacketReceiver(sess.pushedPacket)
 		} else {
 			go sess.readLoop()
@@ -1033,13 +1039,16 @@ func (s *UDPSession) update() {
 
 // resumeUpdate re-arms the periodic update loop if it is suspended. The
 // compare-and-swap ensures that only one caller schedules the loop.
-func (s *UDPSession) resumeUpdate() {
+func (s *UDPSession) resumeUpdate() { s.resumeUpdateIn(0) }
+
+// resumeUpdateIn is resumeUpdate with the first update d from now.
+func (s *UDPSession) resumeUpdateIn(d time.Duration) {
 	if s.updaterSuspended.CompareAndSwap(true, false) {
 		fn := s.updateFn
 		if fn == nil {
 			fn = s.update
 		}
-		SystemTimedSched.Put(fn, time.Now())
+		SystemTimedSched.Put(fn, time.Now().Add(d))
 	}
 }
 
@@ -1286,12 +1295,21 @@ func (s *UDPSession) kcpInput(data []byte) {
 	}
 
 	// Unlock before waking the updater.
-	defer s.resumeUpdate()
+	//
+	// paqet patch: when ACKs and writes are sent at once, an idle sender has
+	// nothing for the updater to do right now. Waking it for each packet
+	// made a pure receiver run a full update per packet.
+	var wait time.Duration
+	defer func() { s.resumeUpdateIn(wait) }()
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 	if s.isClosed() {
 		return
 	}
+	if s.ackNoDelay && !s.writeDelay {
+		wait = time.Duration(s.kcp.interval) * time.Millisecond
+	}
+	ackNow := s.ackNoDelay && !(s.holdAcks && len(s.kcp.acklist) < maxHeldAcks)
 
 	switch fecFlag {
 	case typeData, typeParity: // packet with FEC
@@ -1308,7 +1326,7 @@ func (s *UDPSession) kcpInput(data []byte) {
 		// only data packets are fed into kcp directly
 		// parity packets are only used for recovery
 		if f.flag() == typeData {
-			if ret := s.kcp.Input(data[fecPacketHeaderSize:], IKCP_PACKET_REGULAR, s.ackNoDelay); ret != 0 {
+			if ret := s.kcp.Input(data[fecPacketHeaderSize:], IKCP_PACKET_REGULAR, ackNow); ret != 0 {
 				kcpInErrors++
 			}
 		}
@@ -1320,7 +1338,7 @@ func (s *UDPSession) kcpInput(data []byte) {
 			if len(r) >= 2 { // Must be at least 2 bytes.
 				sz := binary.LittleEndian.Uint16(r)
 				if int(sz) <= len(r) && sz >= 2 {
-					if ret := s.kcp.Input(r[2:sz], IKCP_PACKET_FEC, s.ackNoDelay); ret != 0 {
+					if ret := s.kcp.Input(r[2:sz], IKCP_PACKET_FEC, ackNow); ret != 0 {
 						kcpInErrors++
 					}
 				}
@@ -1333,7 +1351,7 @@ func (s *UDPSession) kcpInput(data []byte) {
 			DefaultSnmp.addKCPInErrors(kcpInErrors)
 		}
 	default: // packet without FEC
-		if ret := s.kcp.Input(data, IKCP_PACKET_REGULAR, s.ackNoDelay); ret != 0 {
+		if ret := s.kcp.Input(data, IKCP_PACKET_REGULAR, ackNow); ret != 0 {
 			DefaultSnmp.addKCPInErrors(1)
 		}
 
@@ -1381,8 +1399,14 @@ type (
 		dataShards   int            // number of FEC data shards
 		parityShards int            // number of FEC parity shards
 		conn         net.PacketConn // the underlying packet connection
-		localPort    uint16         // the local UDP port, if applicable
-		ownConn      bool           // true if we created conn internally, false if provided by caller
+
+		// paqet patch, see batchPusher. Only the pusher's callback uses these.
+		morePending func() bool
+		holdAcks    bool          // another packet follows the current one
+		heldAcks    []*UDPSession // sessions whose ACKs wait for the last one
+
+		localPort uint16 // the local UDP port, if applicable
+		ownConn   bool   // true if we created conn internally, false if provided by caller
 
 		sessions connManagerImpl // all sessions accepted by this Listener
 		acceptCh chan *UDPSession
@@ -1528,7 +1552,12 @@ func (l *Listener) dispatch(data []byte, laddr libnetip.AddrInterface, localAddr
 	if sess == nil {
 		return
 	}
+	sess.holdAcks = l.holdAcks
 	sess.kcpInput(data)
+	if l.holdAcks && !sess.acksHeld {
+		sess.acksHeld = true
+		l.heldAcks = append(l.heldAcks, sess)
+	}
 
 	if !created {
 		return
@@ -1796,6 +1825,7 @@ func serveConn(block BlockCrypt, dataShards, parityShards int, conn net.PacketCo
 
 	if pp, ok := conn.(PacketPusher); ok {
 		l.sessions.connManager = newConnManagerCustom()
+		l.morePending = morePendingOf(conn)
 		pp.SetPacketReceiver(l.pushedPacket)
 		return l, nil
 	}

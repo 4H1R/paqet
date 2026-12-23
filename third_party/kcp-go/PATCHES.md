@@ -58,6 +58,26 @@ no later data will produce the duplicate ACKs that fast retransmit needs.
 While data is queued, fast retransmit (`resend` later ACKs) and RTO recover
 losses as before.
 
+## Shared ACK packets while more data waits (`readloop.go`, `sess.go`)
+
+With `SetACKNoDelay` every data packet costs the receiver an encrypted ACK
+packet, and the sender as much work to take it in. A `PacketPusher` may also
+offer `MorePending() bool`: whether another packet is already waiting. While
+one is, the session keeps its ACKs, up to 16, and sends them in one packet
+once the last waiting packet is processed. An ACK never waits for a packet
+that has not arrived yet, so this adds no delay.
+
+A received packet also no longer wakes a suspended updater at once if ACKs and
+writes are sent without delay anyway: a pure receiver ran one full update per
+packet.
+
+## AES-GCM without carry-less multiplication (`gcm_table.go`, `crypt.go`)
+
+Go's AES-GCM needs both AES and PCLMULQDQ (PMULL on arm64) to be fast. The
+generic CPU models of QEMU and Proxmox offer only AES, and there it manages
+about 60 MB/s. `NewAESGCMCrypt` uses an implementation with lookup tables on
+such CPUs, about nine times as fast. The packets are the same.
+
 ## Smaller changes
 
 - `parse_ack` indexes the send buffer directly (`sn - head.sn`) instead of

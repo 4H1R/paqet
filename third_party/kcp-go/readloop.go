@@ -226,6 +226,37 @@ type PacketPusher interface {
 	SetPacketReceiver(fn func(b []byte, raddr net.Addr, err error))
 }
 
+// batchPusher is a PacketPusher that knows whether another packet is already
+// waiting. MorePending is only called from inside the receiver callback.
+//
+// paqet patch: with ACKs sent at once (SetACKNoDelay), every data packet
+// costs an ACK packet. While more packets wait, their ACKs can share one.
+type batchPusher interface {
+	PacketPusher
+	MorePending() bool
+}
+
+// maxHeldAcks is how many ACKs may wait for one packet. The peer's window
+// opens with each, so they must not come in large bursts.
+const maxHeldAcks = 16
+
+// morePendingOf returns conn's MorePending, or nil if it has none.
+func morePendingOf(conn net.PacketConn) func() bool {
+	if bp, ok := conn.(batchPusher); ok {
+		return bp.MorePending
+	}
+	return nil
+}
+
+// flushHeldAcks sends the ACKs that kcpInput held back.
+func (s *UDPSession) flushHeldAcks() {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if !s.isClosed() && len(s.kcp.acklist) > 0 {
+		s.kcp.flush(IKCP_FLUSH_ACKONLY)
+	}
+}
+
 // pushedPacket is the PacketPusher callback of a client session.
 func (s *UDPSession) pushedPacket(b []byte, remoteAddr net.Addr, err error) {
 	if err != nil {
@@ -246,6 +277,9 @@ func (s *UDPSession) pushedPacket(b []byte, remoteAddr net.Addr, err error) {
 		return
 	}
 
+	// If the waiting packet turns out not to be for this session, the ACKs
+	// held for it go out with the next periodic flush.
+	s.holdAcks = s.morePending != nil && s.morePending()
 	s.dispatch(b)
 }
 
@@ -260,5 +294,14 @@ func (l *Listener) pushedPacket(b []byte, remoteAddr net.Addr, err error) {
 		return
 	}
 
+	l.holdAcks = l.morePending != nil && l.morePending()
 	l.dispatch(b, libnetip.AddrInterface{}, nil, remoteAddr)
+	if !l.holdAcks && len(l.heldAcks) > 0 {
+		for i, s := range l.heldAcks {
+			s.acksHeld = false
+			s.flushHeldAcks()
+			l.heldAcks[i] = nil
+		}
+		l.heldAcks = l.heldAcks[:0]
+	}
 }

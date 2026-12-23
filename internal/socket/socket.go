@@ -83,6 +83,11 @@ func (c *PacketConn) SetPacketReceiver(fn func(b []byte, addr net.Addr, err erro
 	}
 }
 
+// MorePending reports whether another packet is already waiting. It may only
+// be called by the packet receiver, about the time after the current packet;
+// kcp-go uses it to acknowledge several packets at once.
+func (c *PacketConn) MorePending() bool { return c.recv.src.pending() }
+
 func (c *PacketConn) pushLoop() {
 	for {
 		fn := c.recvFn.Load()

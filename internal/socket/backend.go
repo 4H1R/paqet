@@ -15,6 +15,9 @@ type rxSource interface {
 	// next returns the next captured frame, valid until the following call
 	// to next or close. Never called concurrently.
 	next() ([]byte, error)
+	// pending reports whether next would return a frame without waiting. It
+	// may say no when it cannot tell. Only called between calls to next.
+	pending() bool
 	// drops returns how many frames the kernel dropped because the capture
 	// buffer was full. Safe to call concurrently with next.
 	drops() uint64
