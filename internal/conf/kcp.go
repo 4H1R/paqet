@@ -53,17 +53,20 @@ func (k *KCP) setDefaults(role string) {
 		k.MTU = 1350
 	}
 
+	// The windows cap one session at window * MTU per round trip. The preset
+	// modes measure what the path carries and send no more than that, so a
+	// large cap costs neither latency nor resends. Without that (manual mode)
+	// the whole send window goes out whatever the path can take.
 	if k.Rcvwnd == 0 {
-		if role == "server" {
-			k.Rcvwnd = 1024
-		} else {
-			k.Rcvwnd = 512
-		}
+		k.Rcvwnd = 8192
 	}
 	if k.Sndwnd == 0 {
-		if role == "server" {
+		switch {
+		case k.Mode != "manual" || k.NoCongestion == 2:
+			k.Sndwnd = 8192
+		case role == "server":
 			k.Sndwnd = 1024
-		} else {
+		default:
 			k.Sndwnd = 128
 		}
 	}
@@ -80,10 +83,10 @@ func (k *KCP) setDefaults(role string) {
 	}
 
 	if k.Smuxbuf == 0 {
-		k.Smuxbuf = 32 * 1024 * 1024
+		k.Smuxbuf = 64 * 1024 * 1024
 	}
 	if k.Streambuf == 0 {
-		k.Streambuf = 2 * 1024 * 1024
+		k.Streambuf = 8 * 1024 * 1024
 	}
 
 	if k.Smuxkalive_ == 0 {

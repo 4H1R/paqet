@@ -90,16 +90,16 @@ transport:
                               # Setting true reduces latency but increases bandwidth usage
 
     # mtu: 1350              # Maximum transmission unit (50-1500)
-    # rcvwnd: 512            # Receive window size (default for client)
-    # sndwnd: 128            # Send window size (default for client)
+    # rcvwnd: 8192           # Receive window, in packets: caps one connection at rcvwnd * mtu per round trip
+    # sndwnd: 8192           # Send window, in packets (default 128 with mode "manual" and nocongestion 0 or 1)
 
     # Encryption settings
     # block: "aes"                    # Encryption: aes, aes-128, aes-128-gcm, aes-192, salsa20, blowfish, twofish, cast5, 3des, tea, xtea, xor, sm4, none, null.
     key: "your-secret-key-here"       # CHANGE ME: Secret key (must match server)
 
     # Buffer settings (optional)
-    # smuxbuf: 33554432      # 32MB SMUX buffer. Keep it several times streambuf: paused streams fill it
-    # streambuf: 2097152     # 2MB stream buffer
+    # smuxbuf: 67108864      # 64MB SMUX buffer. Keep it several times streambuf: paused streams fill it
+    # streambuf: 8388608     # 8MB stream buffer: caps one stream at about this much per round trip
 
     # smuxkalive: 2       # SMUX keepalive interval (seconds)
     # smuxktimeout: 8     # SMUX keepalive timeout (seconds)
