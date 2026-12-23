@@ -1,0 +1,76 @@
+name: Build macOS
+
+# Separate from the release workflow: GitHub is often short on macOS runners and
+# then fails the job after 15 minutes without starting it. That must not fail
+# or delay a release. If it happens, start this workflow by hand with the tag.
+
+on:
+    workflow_run:
+        workflows: ["Build and Release"]
+        types: [completed]
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: "Release to attach the macOS builds to, e.g. v1.0.0-alpha.25"
+                required: true
+            runner:
+                description: "Runner; try the other one if no machine is free"
+                type: choice
+                options: [macos-latest, macos-15-intel]
+                default: macos-latest
+
+permissions:
+    contents: write
+
+env:
+    TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+
+jobs:
+    build-darwin:
+        if: >-
+            github.event_name == 'workflow_dispatch' ||
+            (github.event.workflow_run.conclusion == 'success' &&
+            startsWith(github.event.workflow_run.head_branch, 'v'))
+        runs-on: ${{ inputs.runner || 'macos-latest' }}
+        steps:
+            - name: Checkout Code
+              uses: actions/checkout@v7
+              with:
+                  ref: refs/tags/${{ env.TAG }}
+
+            - name: Setup Go
+              uses: actions/setup-go@v7
+              with:
+                  go-version: "1.27"
+
+            - name: Build
+              run: |
+                  mkdir -p dist
+                  export CGO_ENABLED=1 GOOS=darwin
+                  GIT_COMMIT=$(git rev-parse HEAD)
+                  BUILD_TIME=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
+
+                  for GOARCH in amd64 arm64; do
+                    export GOARCH
+                    go build -v -a -trimpath \
+                      -gcflags "all=-l=4" \
+                      -ldflags "-s -w -buildid= \
+                      -X 'paqet/cmd/version.Version=${TAG}' \
+                      -X 'paqet/cmd/version.GitCommit=${GIT_COMMIT}' \
+                      -X 'paqet/cmd/version.GitTag=${TAG}' \
+                      -X 'paqet/cmd/version.BuildTime=${BUILD_TIME}'" \
+                      -o "paqet_darwin_${GOARCH}" ./cmd/main.go
+
+                    chmod +x "paqet_darwin_${GOARCH}"
+                    tar -czvf "dist/paqet-darwin-${GOARCH}-${TAG}.tar.gz" \
+                      "paqet_darwin_${GOARCH}" \
+                      README.md \
+                      example/client.yaml.example \
+                      example/server.yaml.example
+                  done
+                  "./paqet_darwin_$(go env GOHOSTARCH)" version
+
+            - name: Attach to the release
+              run: gh release upload "$TAG" dist/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
