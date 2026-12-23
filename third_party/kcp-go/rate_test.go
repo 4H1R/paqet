@@ -38,6 +38,7 @@ type simFlow struct {
 	got      int  // bytes delivered in the measured part
 	idle     bool // application has nothing to send
 	sent     int  // data packets put on the wire
+	update   int  // when the next periodic flush is due
 }
 
 type simConfig struct {
@@ -68,7 +69,7 @@ func simulate(t *testing.T, c simConfig) (res simResult) {
 		var fwd, back []simPacket // in the delay line
 		now, added, burst, lastAt := 0, 0, 0.0, 0
 		for i := range flows {
-			f := &simFlow{}
+			f := &simFlow{update: i * 3}
 			f.snd = NewKCP(uint32(i+1), func(b []byte, size int) {
 				f.sent++
 				if len(link.queue) >= link.limit {
@@ -111,8 +112,10 @@ func simulate(t *testing.T, c simConfig) (res simResult) {
 					f.snd.Send(chunk)
 					f.snd.flush(IKCP_FLUSH_INCREMENTAL)
 				}
+				if now >= f.update { // like UDPSession.update
+					f.update = now + int(f.snd.flush(IKCP_FLUSH_FULL))
+				}
 				if (now+i*3)%c.interval == 0 {
-					f.snd.flush(IKCP_FLUSH_FULL)
 					f.rcv.flush(IKCP_FLUSH_FULL)
 				}
 			}
@@ -216,6 +219,54 @@ func TestRateSingleFlow(t *testing.T) {
 	check(t, simulate(t, c), 0.85, 0.05, 40)
 	c.link.rate = 51 // now the window is the limit: 2048 per 116 ms
 	check(t, simulate(t, c), 0.30, 0.02, 5)
+}
+
+// With a send window larger than the path holds, only the measured rate limits
+// the sender. When a gap closes, or many losses are found at once, a whole
+// window may become free: it must not leave as one burst, which would lose
+// most of itself in the queue, resends included.
+func TestRateLargeWindow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		flows, limit          int
+		loss                  float64
+		minGoodput, maxResent float64
+	}{
+		{1, 1500, 0, 0.75, 0.05}, // without pacing: 56%, 16% resent
+		{1, 700, 0, 0.50, 0.10},  // 28%, 34%
+		{1, 1500, 0.005, 0.50, 0.05},
+		{8, 1500, 0, 0.90, 0.05},
+		{8, 700, 0, 0.90, 0.13},
+	} {
+		c := helsinki()
+		c.flows, c.wnd = tc.flows, 8192
+		c.link = simLink{rate: 65, limit: tc.limit, delay: 45, loss: tc.loss}
+		c.warmup, c.ms = 3000, 10000
+		check(t, simulate(t, c), tc.minGoodput, tc.maxResent, 25)
+	}
+}
+
+// An application that sends in bursts, like a stream that waits for its own
+// window, is not limited by the send window, but its queue delays ACKs just
+// the same. Nothing is lost here, so nothing may be resent.
+func TestRateBurstsKeepRTOSlack(t *testing.T) {
+	t.Parallel()
+	c := helsinki()
+	c.flows, c.wnd = 2, 8192
+	c.link = simLink{rate: 65, limit: 100000, delay: 45, swing: 40}
+	c.event = func(now int, _ *simLink, f []*simFlow) {
+		for i, x := range f {
+			x.idle = true
+			if (now+i*30)%60 == 0 {
+				x.snd.Send(make([]byte, 100*int(x.snd.mss)))
+				x.snd.flush(IKCP_FLUSH_INCREMENTAL)
+			}
+		}
+	}
+	r := simulate(t, c)
+	if r.resent > 0.01 {
+		t.Errorf("resent %.1f%% without any loss", 100*r.resent)
+	}
 }
 
 func TestRateDelayedAcks(t *testing.T) {

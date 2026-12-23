@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"math/rand/v2"
 	"testing"
+	"time"
 )
 
 // wireSeg is a segment as seen on the wire by the output callback.
@@ -307,6 +308,44 @@ func TestIncrementalLossyReorderedTransfer(t *testing.T) {
 	for i := range got {
 		if got[i] != src[i] {
 			t.Fatalf("stream corrupted at byte %d", i)
+		}
+	}
+}
+
+// UDPSession.output drops packets its send queue has no room for. The flush
+// must keep them back instead, and send them in order once there is room.
+func TestFlushKeepsWithinSendQueue(t *testing.T) {
+	for _, flush := range []FlushType{IKCP_FLUSH_FULL, IKCP_FLUSH_INCREMENTAL} {
+		kcp, out := newTestKCP(t, 1000, 8192)
+		kcp.nocwnd = 2
+		kcp.rate.cwnd, kcp.rate.pace, kcp.rate.tokens = 8192, 1e4, 1e5
+		room := rateQueueReserve + 300
+		kcp.outputRoom = func() int { return room }
+
+		if next := kcp.flush(flush); next > ratePaceWait {
+			t.Errorf("next flush in %d ms with packets held back", next)
+		}
+		if got := len(pushes(*out)); got != 300 {
+			t.Fatalf("sent %d packets into room for 300", got)
+		}
+		room = rateQueueReserve / 2
+		kcp.flush(flush)
+		if got := len(pushes(*out)); got != 300 {
+			t.Fatalf("sent %d packets into the reserve", got-300)
+		}
+		room = devBacklog
+		for range 3 { // tokens for the rest come back with time
+			time.Sleep(2 * time.Millisecond)
+			kcp.flush(flush)
+		}
+		sns := pushes(*out)
+		if len(sns) != 1000 {
+			t.Fatalf("sent %d of 1000 packets", len(sns))
+		}
+		for i, sn := range sns {
+			if sn != uint32(i) {
+				t.Fatalf("packet %d has sn %d", i, sn)
+			}
 		}
 	}
 }

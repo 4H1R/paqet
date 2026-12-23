@@ -27,8 +27,19 @@ With `nc = 2` only:
 - The write side blocks once the send queue holds a quarter of the window
   (at least 64 segments), instead of when `sndwnd` segments wait. Waiting
   data is delay for every stream that shares the session.
-- The RTO is at least 80 ms above the smoothed RTT while the path is busy, so
-  a filling queue does not cause timeouts.
+- Packets are paced: the window leaves spread over most of a round trip, new
+  data and resends alike, with at most 10 ms of sending at once. When a gap
+  closes, thousands of packets of window can become free together. Sent as one
+  burst they overflowed the queue at the bottleneck, and so did their resends,
+  for seconds. Windows of 2048 only hid this.
+- A flush never puts out more data than the session's send queue
+  (`devBacklog`) has room for. `output` drops what does not fit, and with a
+  window above 2048 on a fast path or a slow CPU it dropped a fifth of all
+  packets, which then looked like loss on the path.
+- The RTO is at least 80 ms above the smoothed RTT while the path is busy, and
+  for a second after more than 64 packets were in flight, so a filling queue
+  does not cause timeouts.
+- Fast retransmits go out before new data.
 - A segment whose fast retransmission is lost too can be fast-retransmitted
   again; ACKs that were sent before the retransmission do not count.
 

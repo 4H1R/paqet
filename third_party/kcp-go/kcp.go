@@ -294,6 +294,10 @@ type KCP struct {
 	buffer []byte          // pre-allocated encoding buffer for flush()
 	output output_callback // callback to write data to the underlying transport
 
+	// paqet patch: how many packets output can take before it drops them;
+	// nil if it never does. Only the rate-based window asks.
+	outputRoom func() int
+
 	log logoutput_callback // trace log callback
 }
 
@@ -525,7 +529,7 @@ func (kcp *KCP) update_ack(rtt int32) {
 		}
 	}
 	slack := max(kcp.interval, uint32(kcp.rx_rttvar)<<2)
-	if kcp.nocwnd == 2 && kcp.rate.busy {
+	if kcp.nocwnd == 2 && (kcp.rate.busy || kcp.rate.bulk) {
 		slack = max(slack, rateRTOSlack)
 	}
 	rto = uint32(kcp.rx_srtt) + slack
@@ -781,6 +785,9 @@ func (kcp *KCP) Input(data []byte, pktType PacketType, ackNoDelay bool) int {
 	if updateRTT != 0 && pktType == IKCP_PACKET_REGULAR {
 		current := currentMs()
 		if _itimediff(current, latest) >= 0 {
+			if kcp.nocwnd == 2 {
+				kcp.rate.noteInflight(current, kcp.snd_nxt-snd_una)
+			}
 			kcp.update_ack(_itimediff(current, latest))
 			if kcp.nocwnd == 2 {
 				kcp.rate.onAck(current, uint32(_itimediff(current, latest)))
@@ -943,6 +950,18 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 		cwnd = min(kcp.cwnd, cwnd)
 	}
 
+	// paqet patch: with the rate-based window, packets leave spread over the
+	// round trip (see rate.go). held is set once pacing kept one back.
+	rated, held := kcp.nocwnd == 2, false
+	budget := 0.0
+	if rated {
+		kcp.rate.refill(currentMs())
+		if kcp.outputRoom != nil {
+			kcp.rate.limit(kcp.outputRoom())
+		}
+		budget = kcp.rate.tokens
+	}
+
 	newSegsCount := 0
 	for {
 		if _itimediff(kcp.snd_nxt, kcp.snd_una+cwnd) >= 0 {
@@ -952,6 +971,14 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 		// single loss does not stall the rate-based window.
 		if kcp.nocwnd == 2 && kcp.snd_nxt-kcp.snd_una-kcp.rate.ackedInBuf >= kcp.rate.window() {
 			break
+		}
+
+		if rated && kcp.rate.pace > 0 && kcp.snd_queue.Len() > 0 {
+			if budget < 1 {
+				held = true
+				break
+			}
+			budget--
 		}
 
 		newseg, ok := kcp.snd_queue.Pop()
@@ -969,7 +996,7 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 
 	if kcp.nocwnd == 2 && flushType != IKCP_FLUSH_ACKONLY {
 		inflight := kcp.snd_nxt - kcp.snd_una
-		kcp.rate.onFlush(kcp.snd_queue.Len() == 0 && inflight < cwnd && inflight-kcp.rate.ackedInBuf < kcp.rate.window())
+		kcp.rate.onFlush(!held && kcp.snd_queue.Len() == 0 && inflight < cwnd && inflight-kcp.rate.ackedInBuf < kcp.rate.window())
 	}
 
 	// calculate resent
@@ -995,12 +1022,21 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 	// retransmit. Require that the send queue is drained as well.
 	appLimited := newSegsCount == 0 && kcp.snd_queue.Len() == 0
 
+	var later []uint32 // flagged segments that pacing holds back
+
 	switch flushType {
 	case IKCP_FLUSH_FULL:
 		for ri := 0; ri < kcp.snd_buf.Len(); ri++ {
 			segment := kcp.snd_buf.At(ri)
 			needsend := false
 			if segment.acked == 1 {
+				continue
+			}
+			if rated && kcp.rate.paced() {
+				// Leave it as it is; the next flush finds it again.
+				if segment.xmit == 0 || segment.fastack >= resent || _itimediff(current, segment.resendts) >= 0 {
+					held = true
+				}
 				continue
 			}
 			if segment.xmit == 0 { // initial transmit
@@ -1046,25 +1082,14 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 		}
 
 	case IKCP_FLUSH_INCREMENTAL:
-		// Never-sent segments form a suffix of snd_buf: segments are sent in
-		// sequence order, and every flush that sends sends the whole suffix.
-		// (IKCP_FLUSH_ACKONLY admits segments in phase 4 without sending
-		// them, so the suffix can be longer than newSegsCount.)
-		n := kcp.snd_buf.Len()
-		first := n
-		for first > 0 && kcp.snd_buf.At(first-1).xmit == 0 {
-			first--
-		}
-		for ri := first; ri < n; ri++ {
-			segment := kcp.snd_buf.At(ri)
-			segment.rto = kcp.rx_rto
-			segment.resendts = current + segment.rto
-			ptr = kcp.transmit(segment, buffer, ptr, current, seg.wnd, seg.una)
-			outSegs++
-		}
-
-		// Revisit only the segments parse_fastack flagged.
-		for _, sn := range kcp.fastlist {
+		// Revisit only the segments parse_fastack flagged. They go first:
+		// everything after them waits at the receiver.
+		for i, sn := range kcp.fastlist {
+			if rated && kcp.rate.paced() {
+				held = true
+				later = kcp.fastlist[i:]
+				break
+			}
 			segment := kcp.sndBufSeg(sn)
 			if segment == nil || segment.acked == 1 || segment.xmit == 0 || segment.fastack == 0xFFFFFFFF {
 				continue
@@ -1083,9 +1108,33 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 			ptr = kcp.transmit(segment, buffer, ptr, current, seg.wnd, seg.una)
 			outSegs++
 		}
+
+		// Never-sent segments form a suffix of snd_buf: segments are sent in
+		// sequence order. (IKCP_FLUSH_ACKONLY admits segments in phase 4
+		// without sending them, and pacing may hold some back, so the suffix
+		// can be longer than newSegsCount.)
+		n := kcp.snd_buf.Len()
+		first := n
+		for first > 0 && kcp.snd_buf.At(first-1).xmit == 0 {
+			first--
+		}
+		for ri := first; ri < n; ri++ {
+			if rated && kcp.rate.paced() {
+				held = true
+				break
+			}
+			segment := kcp.snd_buf.At(ri)
+			segment.rto = kcp.rx_rto
+			segment.resendts = current + segment.rto
+			ptr = kcp.transmit(segment, buffer, ptr, current, seg.wnd, seg.una)
+			outSegs++
+		}
 	}
 	if flushType == IKCP_FLUSH_FULL || flushType == IKCP_FLUSH_INCREMENTAL {
-		kcp.fastlist = kcp.fastlist[:0]
+		kcp.fastlist = kcp.fastlist[:copy(kcp.fastlist, later)]
+	}
+	if held {
+		nextUpdate = min(nextUpdate, ratePaceWait)
 	}
 
 	// --- Phase 6: Update SNMP counters and congestion window ---
@@ -1148,6 +1197,7 @@ func (kcp *KCP) flush(flushType FlushType) (nextUpdate uint32) {
 // transmit count, timestamp, window and una, and returns where to write next.
 func (kcp *KCP) transmit(segment *segment, buffer, ptr []byte, current uint32, wnd uint16, una uint32) []byte {
 	segment.xmit++
+	kcp.rate.tokens--
 	segment.ts = current
 	segment.wnd = wnd
 	segment.una = una

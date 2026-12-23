@@ -302,6 +302,7 @@ func newUDPSession(conv uint32, dataShards, parityShards int, l *Listener, conn 
 	}
 
 	sess.kcp = NewKCP(conv, sess.output)
+	sess.kcp.outputRoom = func() int { return devBacklog - sess.sender.queue.len() }
 
 	// Set Default MTU
 	if !sess.SetMtu(IKCP_MTU_DEF) {

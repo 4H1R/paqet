@@ -37,16 +37,37 @@ const (
 	rateMinRTTAge   = 10000 // ms after which the minimum RTT must be refreshed
 	rateRTTProbeLen = 200   // ms of reduced window to refresh it
 
+	// Pacing: a window that opens all at once, when a gap closes or many
+	// losses are found together, must not leave as one burst. It would
+	// overflow the queue at the bottleneck, and so would the resends.
+	ratePaceGain  = 1.25 // the window may leave in 1/ratePaceGain round trips
+	ratePaceStart = 2    // the same during startup, which must not wait
+	ratePaceBurst = 10   // ms of sending that may be made up for at once
+	ratePaceMin   = 16   // packets that may always leave together
+	ratePaceWait  = 5    // ms until the next try when held back by pacing
+
+	rateQueueReserve = 128 // send queue slots left for ACKs and control packets
+
 	// rateRTOSlack is the least time (ms) the RTO leaves above the smoothed
 	// RTT while the sender is busy. A queue filling at the bottleneck delays
 	// ACKs by tens of ms, more than KCP's usual margin of one flush interval,
 	// and every segment in flight then times out at once although none was
 	// lost. Lost segments are found by fast retransmit long before this.
 	rateRTOSlack = 80
+
+	// The slack applies while the window limits the sender, and for some time
+	// after many packets were in flight: an application that sends in bursts,
+	// such as a stream waiting for its own window, fills queues just as well.
+	rateBulk     = 64   // packets in flight
+	rateBulkHold = 1000 // ms
 )
 
 type rateCtl struct {
 	cwnd uint32 // packets allowed in flight; 0 until the first measurement
+
+	pace   float64 // packets per ms; 0 until the first measurement
+	tokens float64 // packets that may leave now
+	paceTs uint32  // when tokens was last topped up
 
 	delivered  uint32 // packets acknowledged so far, each counted once
 	ackedInBuf uint32 // acknowledged packets still held in snd_buf by a gap
@@ -93,6 +114,9 @@ type rateCtl struct {
 	aggTs        uint32
 	aggDelivered uint32
 
+	bulk   bool // many packets were in flight, at bulkTs for the last time
+	bulkTs uint32
+
 	minRTT    uint32 // ms, 0 = unknown
 	minRTTTs  uint32 // when minRTT was last confirmed
 	rttProbe  bool
@@ -110,6 +134,35 @@ func (r *rateCtl) window() uint32 {
 	}
 	return r.cwnd
 }
+
+// noteInflight records bulk traffic and forgets it after a while.
+func (r *rateCtl) noteInflight(now, packets uint32) {
+	if packets >= rateBulk {
+		r.bulk, r.bulkTs = true, now
+	} else if r.bulk && now-r.bulkTs >= rateBulkHold {
+		r.bulk = false
+	}
+}
+
+// refill tops up the packets that may leave now.
+func (r *rateCtl) refill(now uint32) {
+	if r.pace == 0 {
+		return
+	}
+	limit := max(r.pace*ratePaceBurst, ratePaceMin)
+	r.tokens = min(r.tokens+r.pace*float64(now-r.paceTs), limit)
+	r.paceTs = now
+}
+
+// limit keeps what may leave now within the room of the session's send queue.
+// A packet too many would be dropped there and pass for a loss on the path,
+// which happens when the CPU encrypts more slowly than the window opens.
+func (r *rateCtl) limit(room int) {
+	r.tokens = min(r.tokens, float64(max(room-rateQueueReserve, 0)))
+}
+
+// paced reports whether pacing holds back the next packet.
+func (r *rateCtl) paced() bool { return r.pace > 0 && r.tokens < 1 }
 
 // queueLimit returns how many packets may wait behind the window. Anything
 // more only adds delay: the application's own queue can still reorder and
@@ -306,9 +359,10 @@ func (r *rateCtl) setWindow() {
 	if r.rttProbe {
 		w /= 2
 	}
-	floor := uint32(rateCwndMin)
+	floor, pace := uint32(rateCwndMin), ratePaceGain
 	if !r.full {
-		floor = rateCwndInit
+		floor, pace = rateCwndInit, ratePaceStart
 	}
 	r.cwnd = max(w, floor)
+	r.pace = pace * float64(r.cwnd) / float64(max(r.minRTT, 1))
 }
