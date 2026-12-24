@@ -26,15 +26,12 @@ type associate struct {
 // udpDest queues datagrams for one destination. Its own goroutine opens the
 // stream, so a slow setup never stalls the other destinations.
 type udpDest struct {
-	ch   chan *[]byte // pooled buffers, see buffer.GetUDP
+	q    *buffer.UDPQueue
 	done chan struct{}
 	once sync.Once
 }
 
 func (d *udpDest) stop() { d.once.Do(func() { close(d.done) }) }
-
-// udpQueueLen bounds datagrams queued per destination; extras are dropped.
-const udpQueueLen = 64
 
 func (a *associate) accept(src netip.AddrPort) bool {
 	if src.Addr().Unmap() != a.cIP {
@@ -128,7 +125,7 @@ func (s *Server) udpToStrm(ctx context.Context, a *associate, d datagram, key []
 	a.mu.Lock()
 	dst, ok := a.dests[string(key)]
 	if !ok {
-		dst = &udpDest{ch: make(chan *[]byte, udpQueueLen), done: make(chan struct{})}
+		dst = &udpDest{q: buffer.NewUDPQueue(), done: make(chan struct{})}
 		k := string(key)
 		a.dests[k] = dst
 		hdr := (&datagram{atyp: d.atyp, addr: d.addr, port: d.port}).bytes()
@@ -136,13 +133,7 @@ func (s *Server) udpToStrm(ctx context.Context, a *associate, d datagram, key []
 	}
 	a.mu.Unlock()
 
-	bp := buffer.GetUDP()
-	*bp = (*bp)[:copy(*bp, d.data)]
-	select {
-	case dst.ch <- bp:
-	default:
-		buffer.PutUDP(bp) // queue full: drop
-	}
+	dst.q.Put(d.data)
 }
 
 // pumpUDP opens dst's stream and writes its queue to it.
@@ -169,13 +160,11 @@ func (s *Server) pumpUDP(ctx context.Context, a *associate, key, target string, 
 			return
 		case <-dst.done:
 			return
-		case bp := <-dst.ch:
-			if _, err := strm.Write(*bp); err != nil {
-				// Not recycled: a failed smux write may still reference it.
+		case d := <-dst.q.C:
+			if err := dst.q.Send(strm, d); err != nil {
 				s.client.CloseUDP(k, strm)
 				return
 			}
-			buffer.PutUDP(bp)
 			s.client.Touch(k)
 		}
 	}
@@ -189,14 +178,7 @@ func (s *Server) dropDest(a *associate, key string, dst *udpDest) {
 		delete(a.dests, key)
 	}
 	a.mu.Unlock()
-	for {
-		select {
-		case bp := <-dst.ch:
-			buffer.PutUDP(bp)
-		default:
-			return
-		}
-	}
+	dst.q.Drain()
 }
 
 func (s *Server) strmToUDP(ctx context.Context, strm tnet.Strm, a *associate, hdr []byte, k uint64) {

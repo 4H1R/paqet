@@ -5,6 +5,7 @@ Usage (root, Linux): bench.py SUITE [REPS] [SECS] [VARIANTS]
   SUITE: lan:single | wan:single | lan:multi | idle:N | idleheap:N | profile:lan:up|down
          path:prod | fetch:NET (completion time of small downloads)
          page:NET (time to first byte and page loads over SOCKS)
+         udp:NET (a call and new flows next to bulk) | quic:NET (UDP at fixed rates)
          hel:prod | hel-loss:prod | hel-jitter:prod | slow:prod | lat:NET
 
 The hel* links emulate the Helsinki server path (116 ms RTT, ~550 Mbit/s
@@ -14,8 +15,9 @@ bottleneck with a finite queue). Environment knobs:
   PQ_WND=1024          sndwnd/rcvwnd for PQ_PROFILE=prod (default 2048)
   PQ_STREAMBUF, PQ_SMUXBUF   smux buffers in bytes for PQ_PROFILE=prod
   PQ_NOCONGESTION=1    congestion setting for PQ_PROFILE=prod (default: the preset's)
-  PQ_LOAD=up           load lat: and page: with uploads instead of downloads
+  PQ_LOAD=up           load lat:, page: and udp: with uploads instead of downloads
   PQ_BULK, PQ_PARALLEL parallel bulk streams (page: 8, fetch: 1), objects at a time (page: 12)
+  PQ_RATES=50,150,300  quic: rates in Mbit/s
   PQ_DIRS=down         directions to run (default up,down)
   PQ_SERVER_CPUS=2     pin the paqet server to these CPUs (taskset list)
   PQ_LANE=1            suffix of the namespace names, to run several benches at once
@@ -166,7 +168,9 @@ network:
   conn: 1
   kcp:
 {kcp_block("server")}"""
-    fwd = "".join(f'  - listen: "127.0.0.1:{p}"\n    target: "127.0.0.1:{p}"\n    protocol: tcp\n' for p in forwards)
+    # A forward is a TCP port, or (port, protocol).
+    pairs = [p if isinstance(p, tuple) else (p, "tcp") for p in forwards]
+    fwd = "".join(f'  - listen: "127.0.0.1:{p}"\n    target: "127.0.0.1:{p}"\n    protocol: {proto}\n' for p, proto in pairs)
     if socks:
         fwd += f'socks5:\n  - listen: "127.0.0.1:{socks}"\n'
     client = f"""role: client
@@ -390,6 +394,80 @@ def page_run(variant, net, conns, secs, rep):
         time.sleep(0.3)
 
 
+def udp_drops(ns):
+    """Datagrams that found a full receive buffer in this namespace."""
+    rows = [l.split() for l in sh(f"ip netns exec {ns} cat /proc/net/snmp").splitlines() if l.startswith("Udp:")]
+    return int(dict(zip(*rows))["RcvbufErrors"])
+
+
+def udp_run(variant, net, conns, secs, rep, quic):
+    """UDP through the tunnel. quic=None: an echoed 50 packet/s call and new
+    flows (DNS-like), alone and while bulk transfers run that started after the
+    call. quic=(direction, Mbit/s): one flow at a fixed rate."""
+    client_bin, server_bin, pcap = variant_of(variant)
+    cmac, smac = net
+    here = os.path.dirname(os.path.abspath(__file__))
+    sp, cp = write_configs(variant, cmac, smac, conns, [(7002, "udp"), 5201], pcap)
+    tag = f"{variant}-udp-{'%s%s' % quic if quic else 'call'}-{rep}"
+    procs = [subprocess.Popen(["ip", "netns", "exec", PQS, "python3", f"{here}/udp.py", "serve", "7002"]),
+             subprocess.Popen(f"ip netns exec {PQS} iperf3 -s -B 127.0.0.1 -p 5201", shell=True,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+    profile = quic and "-pprof" in variant
+    env = {"PAQET_PPROF": "127.0.0.1:6060"} if profile else None
+    srv = Paqet(PQS, f"{BIN}/{server_bin}", sp, f"{LOGS}/{tag}-server.log", env)
+    time.sleep(0.5)
+    cli = Paqet(PQC, f"{BIN}/{client_bin}", cp, f"{LOGS}/{tag}-client.log", env)
+    probe = lambda *a: subprocess.Popen(["ip", "netns", "exec", PQC, "python3", f"{here}/udp.py", a[0], "7002",
+                                         *map(str, a[1:])], stdout=subprocess.PIPE, text=True)
+    result = lambda p: json.loads(p.communicate(timeout=120)[0])
+    try:
+        if not wait_port(PQC, 5201):
+            raise RuntimeError("client forward did not come up")
+        time.sleep(1.5)
+        r = {"variant": variant, "conns": conns, "rep": rep}
+        if quic:
+            direction, mbps = quic
+            c0, s0 = cpu_ticks(cli.p.pid), cpu_ticks(srv.p.pid)
+            d0, t0 = (udp_drops(PQC), udp_drops(PQS)), time.time()
+            flow = probe("stream", direction, mbps, secs)
+            for ns, who in ((PQC, "client"), (PQS, "server")) if profile else ():
+                sh(f"ip netns exec {ns} curl -s -o {W}/prof-{variant}-{mbps}-{direction}-{who}.pprof "
+                   f"'http://127.0.0.1:6060/debug/pprof/profile?seconds={secs - 1}' >/dev/null 2>&1 &")
+            r.update(result(flow), dir=direction, streams=mbps)
+            r["sock_drops"] = [udp_drops(PQC) - d0[0], udp_drops(PQS) - d0[1]]
+            gb = max(r["mbps"] * secs / 8e3, 1e-9)
+            r["client_cpu_s_per_gb"] = (cpu_ticks(cli.p.pid) - c0) / CLK / gb
+            r["server_cpu_s_per_gb"] = (cpu_ticks(srv.p.pid) - s0) / CLK / gb
+            r["client_kcp"], r["server_kcp"] = cli.stats(t0), srv.stats(t0)
+            return r
+        r["idle"] = result(probe("call", secs))
+        r["dns"] = result(probe("dns", 20))
+        up = os.environ.get("PQ_LOAD") == "up"
+        call = probe("call", secs + 6)
+        time.sleep(1)
+        load = subprocess.Popen(f"ip netns exec {PQC} iperf3 -c 127.0.0.1 -p 5201 -t {secs + 6} "
+                                f"-P {os.environ.get('PQ_BULK', '4')} {'' if up else '-R'} -J",
+                                shell=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        time.sleep(4)  # past slow start
+        r["dns_loaded"] = result(probe("dns", 5 * secs))
+        r["loaded"] = result(call)
+        out, _ = load.communicate(timeout=secs + 60)
+        try:
+            r["load_mbps"] = json.loads(out)["end"]["sum_received"]["bits_per_second"] / 1e6
+        except Exception:
+            r["load_mbps"] = None
+        r["load"] = "up" if up else "down"
+        return r
+    finally:
+        cli.stop()
+        srv.stop()
+        for p in procs:
+            p.kill()
+            p.wait()
+        sh(f"ip netns pids {PQS} | xargs -r kill", check=False)
+        time.sleep(0.3)
+
+
 DEFAULT_VARIANTS = ["old-libpcap", "old", "new-libpcap", "new"]
 
 
@@ -566,6 +644,26 @@ def main():
                 out.write(json.dumps(r) + "\n")
                 out.flush()
                 print(json.dumps(r), flush=True)
+        return
+    if suite.startswith(("udp:", "quic:")):
+        kind, net_name = suite.split(":")
+        net = setup_net(**nets[net_name])
+        flows = [None]
+        if kind == "quic":
+            flows = [(d, int(m)) for d in os.environ.get("PQ_DIRS", "up,down").split(",")
+                     for m in os.environ.get("PQ_RATES", "50,150,300").split(",")]
+        out = open(f"{W}/results-{kind}-{net_name}-{time.strftime('%H%M%S')}.jsonl", "w")
+        for rep in range(reps):
+            for flow in flows:
+                for v in variants:
+                    try:
+                        r = udp_run(v, net, 8, secs, rep, flow)
+                    except Exception as e:
+                        r = {"variant": v, "rep": rep, "error": f"{flow}: {e}"}
+                    r["net"] = net_name
+                    out.write(json.dumps(r) + "\n")
+                    out.flush()
+                    print(json.dumps(r), flush=True)
         return
     if suite.startswith("profile:"):
         _, net_name, direction = suite.split(":")

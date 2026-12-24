@@ -14,7 +14,7 @@ import (
 
 type udpSess struct {
 	strm  tnet.Strm
-	ch    chan *[]byte // pooled datagram buffers, see buffer.GetUDP
+	q     *buffer.UDPQueue
 	done  chan struct{}
 	key   uint64
 	close sync.Once
@@ -41,17 +41,7 @@ func (f *Forward) serveUDP(ctx context.Context, conn *net.UDPConn) {
 			flog.Debugf("UDP %s: datagram too large, at least %d bytes (limit %d)", cAddr, n, buffer.UDPSize)
 			continue
 		}
-		s := f.openUDPSess(ctx, conn, cAddr)
-		if len(s.ch) == cap(s.ch) {
-			continue
-		}
-		bp := buffer.GetUDP()
-		*bp = (*bp)[:copy(*bp, buf[:n])]
-		select {
-		case s.ch <- bp:
-		default:
-			buffer.PutUDP(bp)
-		}
+		f.openUDPSess(ctx, conn, cAddr).q.Put(buf[:n])
 	}
 }
 
@@ -68,7 +58,7 @@ func (f *Forward) openUDPSess(ctx context.Context, conn *net.UDPConn, cAddr neti
 	if sess, ok := f.udpPool[cAddr]; ok {
 		return sess
 	}
-	sess := &udpSess{ch: make(chan *[]byte, 64), done: make(chan struct{})}
+	sess := &udpSess{q: buffer.NewUDPQueue(), done: make(chan struct{})}
 	f.udpPool[cAddr] = sess
 	go f.udpToStrm(ctx, conn, cAddr, sess)
 	return sess
@@ -97,14 +87,11 @@ func (f *Forward) udpToStrm(ctx context.Context, conn *net.UDPConn, cAddr netip.
 			return
 		case <-sess.done:
 			return
-		case bp := <-sess.ch:
-			_, err = strm.Write(*bp)
-			if err != nil {
-				// Not recycled: a failed smux write may still reference it.
+		case d := <-sess.q.C:
+			if err := sess.q.Send(strm, d); err != nil {
 				flog.Errorf("failed to forward bytes from %s -> %s: %v", cAddr, f.targetAddr, err)
 				return
 			}
-			buffer.PutUDP(bp)
 			f.client.Touch(sess.key)
 		}
 	}

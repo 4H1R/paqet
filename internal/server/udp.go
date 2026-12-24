@@ -28,7 +28,7 @@ func (s *Server) handleUDPProtocol(ctx context.Context, strm tnet.Strm, p *proto
 
 	errChan := make(chan error, 2)
 	go func() { errChan <- buffer.CopyU(conn, strm) }()
-	go func() { errChan <- buffer.CopyU(strm, conn) }()
+	go func() { errChan <- buffer.CopyUQueued(strm, conn) }()
 
 	select {
 	case err := <-errChan:

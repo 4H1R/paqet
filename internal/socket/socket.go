@@ -1,7 +1,6 @@
 package socket
 
 import (
-	"math/rand"
 	"net"
 	"os"
 	"sync"
@@ -28,22 +27,28 @@ type PacketConn struct {
 	pushing bool // guarded by pushMu
 
 	closeOnce sync.Once
+	ownPort   int // to give back to ports on Close; 0 if configured
 }
 
 // New opens a PacketConn on cfg. A zero cfg.Port is replaced with a random
-// one.
+// one that no other open PacketConn of this process has.
 func New(cfg *conf.Network) (*PacketConn, error) {
+	ownPort := 0
 	if cfg.Port == 0 {
-		cfg.Port = 32768 + rand.Intn(32768)
+		ownPort = ports.take()
+		cfg.Port = ownPort
 	}
 	rx, tx, err := openBackend(cfg)
 	if err != nil {
+		ports.release(ownPort)
 		return nil, err
 	}
 	return &PacketConn{
 		local: localAddr(cfg),
 		send:  newSendHandle(cfg, tx),
 		recv:  newRecvHandle(rx, cfg.Port),
+
+		ownPort: ownPort,
 	}, nil
 }
 
@@ -167,6 +172,7 @@ func (c *PacketConn) Close() error {
 	c.closeOnce.Do(func() {
 		c.recv.close()
 		c.send.close()
+		ports.release(c.ownPort)
 	})
 	return nil
 }

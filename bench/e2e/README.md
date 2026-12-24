@@ -236,6 +236,32 @@ Tried and dropped: answering the SOCKS request first and waiting up to 3 ms for
 the application's first bytes, to send them in the opening packet. It was no
 faster (2,000 ms for the page next to 24 uploads on the slow link).
 
+## UDP
+
+Measured 2026-12-24 with `udp:NET` and `quic:NET`, windows of 8192, 8
+connections. `base` queues 64 datagrams per flow on the client and leaves the
+queueing to the socket buffer (about 90 datagrams) on the server; `new` queues
+up to 256 at both ends and drops those older than 40 ms
+(`internal/pkg/buffer/udpqueue.go`). 1200-byte datagrams, sent in bursts of
+4 ms (`PQ_BURST_MS=4`), 700 Mbit/s and 90 ms round trip, mean of 2 runs of 5 s:
+
+| flow | | base | new |
+|---|---|---:|---:|
+| 300 Mbit/s | download, loss after 1.5 s | 16.3% | 0.2% |
+| | download, loss with start-up | 22.6% | 7.3% |
+| | upload, loss after 1.5 s | 12.1% | 0.1% |
+| | upload, loss with start-up | 18.8% | 8.1% |
+| 50 Mbit/s | download, loss with start-up | 1.0% | 0.7% |
+| 50 Mbit/s on a 30 Mbit/s link (1 run) | download, one-way delay p50 | 119 ms | 138 ms |
+
+- The loss at the start is the send window growing from nothing; a real QUIC
+  sender starts slowly too.
+- A call (50 datagrams per second) takes 91 ms alone and 102 ms next to 4
+  downloads, a first datagram on a new flow 92 and 102 ms, with both builds.
+- Random loss on the path becomes delay: with 0.5%, a 50 Mbit/s flow loses
+  nothing after the start, but its median one-way delay is 114 instead of
+  46 ms, because the stream delivers in order (1 run, base).
+
 ## Follow-up changes
 
 Measured the same way, each against the commit before it (median of 3

@@ -22,21 +22,6 @@ var tcpPool = sync.Pool{New: func() any {
 	return &b
 }}
 
-var udpPool = sync.Pool{New: func() any {
-	b := make([]byte, UDPSize)
-	return &b
-}}
-
-// GetUDP returns a pooled datagram buffer of UDPSize bytes.
-func GetUDP() *[]byte {
-	bp := udpPool.Get().(*[]byte)
-	*bp = (*bp)[:UDPSize]
-	return bp
-}
-
-// PutUDP returns a buffer obtained from GetUDP.
-func PutUDP(bp *[]byte) { udpPool.Put(bp) }
-
 // idleRelease is how long a socket copy keeps its buffer without data.
 var idleRelease = 2 * time.Second
 
