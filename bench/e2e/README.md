@@ -296,6 +296,22 @@ order, both orders:
   (`exp/02-cold-start`) resends 36% in `TestRateSlowLineWaitsLittle` together
   with the shorter send queue.
 
+### On the real path
+
+Client on the live network, server on alpha.25, 8 uploads at a time, 5 s runs in
+alternating order. The emulated links showed none of this:
+
+- Connections that send nothing for their first 12-40 s lose 20% of their
+  packets from then on, whatever the version. Start all variants at the same
+  time and give them the same load before comparing them; the variant that is
+  tested last otherwise looks slow.
+- In that state uploads in a row were slower than with alpha.25 (366 instead of
+  428 Mbit/s): a connection whose upload had just ended still counted as busy,
+  so the next one joined another. Fixed (429); a stream that made up most of
+  its connection's traffic now clears the mark when it closes.
+- 12 minutes on the same connections with light traffic in between: 565 against
+  586 Mbit/s on average, with single runs from 419 to 693.
+
 ## Follow-up changes
 
 Measured the same way, each against the commit before it (median of 3
