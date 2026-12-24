@@ -15,6 +15,7 @@ var errNoPayload = errors.New("socket: packet carries no payload")
 type recentCount struct {
 	slot      atomic.Int64 // the current period of recentPeriod
 	cur, prev atomic.Uint32
+	total     atomic.Uint64
 }
 
 const recentPeriod = int64(500 * time.Millisecond)
@@ -31,6 +32,7 @@ func (c *recentCount) add(now int64) {
 		c.slot.Store(slot)
 	}
 	c.cur.Add(1)
+	c.total.Add(1)
 }
 
 // perSecond estimates the current rate. It may be off for a moment while a

@@ -66,6 +66,9 @@ func (c *PacketConn) ReceiveRate() int {
 	return c.recv.recent.perSecond(time.Now().UnixNano())
 }
 
+// Received returns how many payloads have arrived.
+func (c *PacketConn) Received() uint64 { return c.recv.recent.total.Load() }
+
 // ForgetReceiveRate starts ReceiveRate over, for when what was received is
 // known to have ended. Traffic that goes on shows up again within moments.
 func (c *PacketConn) ForgetReceiveRate() { c.recv.recent.reset() }
