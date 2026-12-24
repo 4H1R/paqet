@@ -34,6 +34,7 @@ KCP retransmit/loss rates and capture drops from the stats line.
 """
 import json
 import os
+import random
 import re
 import signal
 import socket
@@ -59,7 +60,7 @@ def sh(cmd, check=True):
     return r.stdout.strip()
 
 
-def setup_net(delay_ms=0, loss=0.0, rate=None, limit=100000, jitter_ms=0):
+def setup_net(delay_ms=0, loss=0.0, rate=None, limit=100000, jitter_ms=0, slot_ms=0, wander_ms=0):
     sh(f"ip netns del {PQC}", check=False)
     sh(f"ip netns del {PQS}", check=False)
     sh(f"ip netns del {PQR}", check=False)
@@ -94,7 +95,18 @@ def setup_net(delay_ms=0, loss=0.0, rate=None, limit=100000, jitter_ms=0):
                 q += f" loss {loss}%"
             if rate:
                 q += f" rate {rate}"
+            if slot_ms:
+                # Whatever crossed the bottleneck waits for the next slot and
+                # arrives in one burst, like on Wi-Fi and mobile links.
+                q += f" slot 1ms {slot_ms}ms"
             sh(q)
+            if wander_ms:
+                sh(f"ip netns exec {PQR} python3 {os.path.abspath(__file__)} wander {out} {wander_ms} >/dev/null 2>&1 &")
+    if slot_ms:
+        # The kernel may hand a burst to several CPUs, which then deliver it out
+        # of order. Keep every flow on one CPU, as a NIC does.
+        for ns, dev in ((PQC, "vc"), (PQS, "vs"), (PQR, "rc"), (PQR, "rs")):
+            sh(f"ip netns exec {ns} sh -c 'echo ffff > /sys/class/net/{dev}/queues/rx-0/rps_cpus'")
     # README firewall rules: keep the kernel from tracking or resetting
     # the raw TCP flows.
     rules = {
@@ -118,6 +130,20 @@ def setup_net(delay_ms=0, loss=0.0, rate=None, limit=100000, jitter_ms=0):
             sh(f"ip netns exec {ns} iptables {r}")
     mac = lambda ns, dev: sh(f"ip -n {ns} -j link show {dev}") and json.loads(sh(f"ip -n {ns} -j link show {dev}"))[0]["address"]
     return mac(PQC, "vc"), mac(PQS, "vs")
+
+
+def wander(dev, most):
+    """Vary the delay behind the bottleneck of dev every 60 ms, half of the
+    time to none, in order. Runs until the device is gone."""
+    q = f"dev {dev} parent %s handle 2: netem limit 100000 delay %dus rate 4gbit\n"
+    parent = json.loads(sh(f"tc -j qdisc show dev {dev}"))[0]["handle"] + "1"
+    tc = subprocess.Popen(["tc", "-batch", "-"], stdin=subprocess.PIPE, text=True)
+    verb = "add"
+    while tc.poll() is None:
+        tc.stdin.write(f"qdisc {verb} " + q % (parent, random.choice((0, random.randrange(1000 * most)))))
+        tc.stdin.flush()
+        verb = "change"
+        time.sleep(0.06)
 
 
 def kcp_block(role):
@@ -600,8 +626,10 @@ def idle_run(variant, net, n, rep, heap=None):
 
 
 def main():
-    os.makedirs(LOGS, exist_ok=True)
     suite = sys.argv[1]
+    if suite == "wander":
+        return wander(sys.argv[2], int(sys.argv[3]))
+    os.makedirs(LOGS, exist_ok=True)
     reps = int(sys.argv[2]) if len(sys.argv) > 2 else 3
     secs = int(sys.argv[3]) if len(sys.argv) > 3 else 10
     variants = sys.argv[4].split(",") if len(sys.argv) > 4 else DEFAULT_VARIANTS
@@ -615,8 +643,15 @@ def main():
         # The path between the two production servers: 90 ms, ~700 Mbit/s.
         "path": dict(delay_ms=45, rate="700mbit", limit=5000),
         "path-loss": dict(delay_ms=45, rate="700mbit", limit=5000, loss=0.5),
-        # Wi-Fi-like: delay varies by up to 15 ms, in order.
+        # Delay varies by up to 15 ms, in order. netem draws it per packet, so
+        # dense traffic always sees the largest delay (120 ms round trip) and
+        # sparse traffic the average (90 ms), which no real link does.
         "path-jitter": dict(delay_ms=45, rate="700mbit", limit=5000, jitter_ms=15),
+        # Jitter that does not depend on the traffic: 60 ms round trip, plus up
+        # to 30 ms each way, by bursts (Wi-Fi, mobile) or changing with time.
+        "path-slot": dict(delay_ms=30, rate="700mbit", limit=5000, slot_ms=30),
+        "path-wander": dict(delay_ms=30, rate="700mbit", limit=5000, wander_ms=30),
+        "slow-slot": dict(delay_ms=43, rate="30mbit", limit=750, slot_ms=30),
         "hel-loss": dict(delay_ms=58, rate="550mbit", limit=4500, loss=0.5),
         # A slow home line on the same path, with ~200 ms of queue.
         "slow": dict(delay_ms=58, rate="30mbit", limit=750),
