@@ -3,6 +3,7 @@
 
 Usage (root, Linux): bench.py SUITE [REPS] [SECS] [VARIANTS]
   SUITE: lan:single | wan:single | lan:multi | idle:N | idleheap:N | profile:lan:up|down
+         path:prod | fetch:NET (completion time of small downloads)
          hel:prod | hel-loss:prod | hel-jitter:prod | slow:prod | lat:NET
 
 The hel* links emulate the Helsinki server path (116 ms RTT, ~550 Mbit/s
@@ -10,9 +11,11 @@ bottleneck with a finite queue). Environment knobs:
   PQ_PROFILE=prod      KCP settings of the production servers (fast2, aes-128-gcm,
                        MTU 1300, wnd 2048, smux 8 MiB, server sockbuf 16 MiB)
   PQ_WND=1024          sndwnd/rcvwnd for PQ_PROFILE=prod (default 2048)
+  PQ_STREAMBUF, PQ_SMUXBUF   smux buffers in bytes for PQ_PROFILE=prod
   PQ_NOCONGESTION=1    congestion setting for PQ_PROFILE=prod (default: the preset's)
   PQ_DIRS=down         directions to run (default up,down)
   PQ_SERVER_CPUS=2     pin the paqet server to these CPUs (taskset list)
+  PQ_LANE=1            suffix of the namespace names, to run several benches at once
   PQ_SERVER_CPUMAX=50  cap the paqet server at this % of one CPU (cgroup v2)
 
 A/B benchmark for paqet: two network namespaces joined by a veth pair.
@@ -39,6 +42,9 @@ BIN = f"{W}/bin"
 LOGS = f"{W}/logs"
 CLK = os.sysconf("SC_CLK_TCK")
 PORT = 9999
+# Lanes with different PQ_LANE and PQBENCH_DIR can run at the same time.
+LANE = os.environ.get("PQ_LANE", "")
+PQC, PQS, PQR = (f"pq{x}{LANE}" for x in "csr")
 
 
 def sh(cmd, check=True):
@@ -49,30 +55,32 @@ def sh(cmd, check=True):
 
 
 def setup_net(delay_ms=0, loss=0.0, rate=None, limit=100000, jitter_ms=0):
-    sh("ip netns del pqc", check=False)
-    sh("ip netns del pqs", check=False)
-    sh("ip netns del pqr", check=False)
-    sh("ip netns add pqc && ip netns add pqs")
+    sh(f"ip netns del {PQC}", check=False)
+    sh(f"ip netns del {PQS}", check=False)
+    sh(f"ip netns del {PQR}", check=False)
+    sh(f"ip netns add {PQC} && ip netns add {PQS}")
     # A long link is emulated on a bridge between the two endpoints, never on
     # their own interfaces. netem releases the sender's TX ring slots while it
     # still holds the packets, so paqet would overwrite packets that are "in
     # flight" and the results would show losses no real network has.
     hop = bool(delay_ms or loss or rate)
     if hop:
-        sh("ip netns add pqr")
-        sh("ip link add vc netns pqc type veth peer name rc netns pqr")
-        sh("ip link add vs netns pqs type veth peer name rs netns pqr")
-        sh("ip -n pqr link add br0 type bridge && ip -n pqr link set br0 up")
+        sh(f"ip netns add {PQR}")
+        sh(f"ip link add vc netns {PQC} type veth peer name rc netns {PQR}")
+        sh(f"ip link add vs netns {PQS} type veth peer name rs netns {PQR}")
+        sh(f"ip -n {PQR} link add br0 type bridge && ip -n {PQR} link set br0 up")
         for dev in ("rc", "rs"):
-            sh(f"ip -n pqr link set {dev} master br0 up")
+            sh(f"ip -n {PQR} link set {dev} master br0 up")
+        # Packets from a TX ring must be copied before netem holds them.
+        sh(f"python3 {os.path.dirname(os.path.abspath(__file__))}/xdp_copy.py {PQR} rc rs")
     else:
-        sh("ip link add vc netns pqc type veth peer name vs netns pqs")
-    sh("ip -n pqc addr add 10.77.0.1/24 dev vc && ip -n pqs addr add 10.77.0.2/24 dev vs")
-    for ns, dev in (("pqc", "vc"), ("pqs", "vs")):
+        sh(f"ip link add vc netns {PQC} type veth peer name vs netns {PQS}")
+    sh(f"ip -n {PQC} addr add 10.77.0.1/24 dev vc && ip -n {PQS} addr add 10.77.0.2/24 dev vs")
+    for ns, dev in ((PQC, "vc"), (PQS, "vs")):
         sh(f"ip -n {ns} link set lo up && ip -n {ns} link set {dev} up")
         if hop:
-            out = "rs" if ns == "pqc" else "rc"  # where this end's packets leave the hop
-            q = f"ip netns exec pqr tc qdisc add dev {out} root netem limit {limit}"
+            out = "rs" if ns == PQC else "rc"  # where this end's packets leave the hop
+            q = f"ip netns exec {PQR} tc qdisc add dev {out} root netem limit {limit}"
             if delay_ms:
                 q += f" delay {delay_ms}ms"
                 if jitter_ms:
@@ -85,10 +93,10 @@ def setup_net(delay_ms=0, loss=0.0, rate=None, limit=100000, jitter_ms=0):
     # README firewall rules: keep the kernel from tracking or resetting
     # the raw TCP flows.
     rules = {
-        "pqs": [f"-t raw -A PREROUTING -p tcp --dport {PORT} -j NOTRACK",
+        PQS: [f"-t raw -A PREROUTING -p tcp --dport {PORT} -j NOTRACK",
                 f"-t raw -A OUTPUT -p tcp --sport {PORT} -j NOTRACK",
                 f"-t mangle -A OUTPUT -p tcp --sport {PORT} --tcp-flags RST RST -j DROP"],
-        "pqc": [f"-t raw -A PREROUTING -p tcp --sport {PORT} -j NOTRACK",
+        PQC: [f"-t raw -A PREROUTING -p tcp --sport {PORT} -j NOTRACK",
                 f"-t raw -A OUTPUT -p tcp --dport {PORT} -j NOTRACK",
                 f"-t mangle -A OUTPUT -p tcp --dport {PORT} --tcp-flags RST RST -j DROP"],
     }
@@ -97,14 +105,14 @@ def setup_net(delay_ms=0, loss=0.0, rate=None, limit=100000, jitter_ms=0):
         # before netfilter, so paqet still sees them, but the kernel TCP
         # stack never processes them or answers with RSTs.
         rules = {
-            "pqs": [f"-t raw -A PREROUTING -p tcp --dport {PORT} -j DROP"],
-            "pqc": [f"-t raw -A PREROUTING -p tcp --sport {PORT} -j DROP"],
+            PQS: [f"-t raw -A PREROUTING -p tcp --dport {PORT} -j DROP"],
+            PQC: [f"-t raw -A PREROUTING -p tcp --sport {PORT} -j DROP"],
         }
     for ns, rs in rules.items():
         for r in rs:
             sh(f"ip netns exec {ns} iptables {r}")
     mac = lambda ns, dev: sh(f"ip -n {ns} -j link show {dev}") and json.loads(sh(f"ip -n {ns} -j link show {dev}"))[0]["address"]
-    return mac("pqc", "vc"), mac("pqs", "vs")
+    return mac(PQC, "vc"), mac(PQS, "vs")
 
 
 def kcp_block(role):
@@ -124,8 +132,8 @@ def kcp_block(role):
     mtu: 1300
     sndwnd: {wnd}
     rcvwnd: {wnd}
-    smuxbuf: 8388608
-    streambuf: 4194304
+    smuxbuf: {os.environ.get("PQ_SMUXBUF", "8388608")}
+    streambuf: {os.environ.get("PQ_STREAMBUF", "4194304")}
 """
 
 
@@ -203,7 +211,7 @@ def wait_port(ns, port, timeout=10):
     return False
 
 
-CGROUP = "/sys/fs/cgroup/pqbench-server"
+CGROUP = f"/sys/fs/cgroup/pqbench-server{LANE}"
 
 
 class Paqet:
@@ -212,7 +220,7 @@ class Paqet:
         e = dict(os.environ)
         e.update(env or {})
         cmd = ["ip", "netns", "exec", ns, binary, "run", "-c", cfg]
-        server = ns == "pqs"
+        server = ns == PQS
         if server and os.environ.get("PQ_SERVER_CPUS"):
             cmd = ["taskset", "-c", os.environ["PQ_SERVER_CPUS"]] + cmd
         self.p = subprocess.Popen(cmd, stdout=self.log, stderr=subprocess.STDOUT, env=e)
@@ -257,24 +265,24 @@ IDLE_TIMES = (2, 30, 300)
 
 def latency_run(variant, net, conns, secs, rep):
     """Echo round-trip times through the tunnel, idle and during a download."""
-    binary, pcap = VARIANTS[variant]
+    binary, pcap = variant_of(variant)
     cmac, smac = net
     here = os.path.dirname(os.path.abspath(__file__))
     sp, cp = write_configs(variant, cmac, smac, conns, [7000, 5201], pcap)
     tag = f"{variant}-lat-c{conns}-{rep}"
-    echo = subprocess.Popen(["ip", "netns", "exec", "pqs", "python3", f"{here}/echo_server.py", "7000"])
-    ip3 = subprocess.Popen("ip netns exec pqs iperf3 -s -B 127.0.0.1 -p 5201", shell=True,
+    echo = subprocess.Popen(["ip", "netns", "exec", PQS, "python3", f"{here}/echo_server.py", "7000"])
+    ip3 = subprocess.Popen(f"ip netns exec {PQS} iperf3 -s -B 127.0.0.1 -p 5201", shell=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    srv = Paqet("pqs", f"{BIN}/{binary}", sp, f"{LOGS}/{tag}-server.log")
+    srv = Paqet(PQS, f"{BIN}/{binary}", sp, f"{LOGS}/{tag}-server.log")
     time.sleep(0.5)
-    cli = Paqet("pqc", f"{BIN}/{binary}", cp, f"{LOGS}/{tag}-client.log")
-    probe = lambda s: json.loads(sh(f"ip netns exec pqc python3 {here}/latency_probe.py 7000 {s}"))
+    cli = Paqet(PQC, f"{BIN}/{binary}", cp, f"{LOGS}/{tag}-client.log")
+    probe = lambda s: json.loads(sh(f"ip netns exec {PQC} python3 {here}/latency_probe.py 7000 {s}"))
     try:
-        if not wait_port("pqc", 7000) or not wait_port("pqc", 5201):
+        if not wait_port(PQC, 7000) or not wait_port(PQC, 5201):
             raise RuntimeError("client forward did not come up")
         time.sleep(1.5)
         r = {"variant": variant, "conns": conns, "rep": rep, "idle": probe(secs)}
-        load = subprocess.Popen(f"ip netns exec pqc iperf3 -c 127.0.0.1 -p 5201 -t {secs + 6} -P 8 -R -J",
+        load = subprocess.Popen(f"ip netns exec {PQC} iperf3 -c 127.0.0.1 -p 5201 -t {secs + 6} -P 8 -R -J",
                                 shell=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         time.sleep(4)  # past slow start
         r["loaded"] = probe(secs)
@@ -290,44 +298,85 @@ def latency_run(variant, net, conns, secs, rep):
         for p in (echo, ip3):
             p.kill()
             p.wait()
-        sh("ip netns pids pqs | xargs -r kill", check=False)
+        sh(f"ip netns pids {PQS} | xargs -r kill", check=False)
         time.sleep(0.3)
 
-# The hop still sees the sender's ring memory, so runs over an emulated link
-# need a backend that copies on send: use the *-libpcap variants there.
-VARIANTS = {
-    "old-libpcap": ("paqet-old", {"backend": "libpcap"}),
-    "new-pprof": ("paqet-new-pprof", None),
-    "old": ("paqet-old", None),
-    "new-libpcap": ("paqet-new", {"backend": "libpcap"}),
-    "new": ("paqet-new", None),  # candidate defaults
-}
+
+def fetch_run(variant, net, conns, secs, rep):
+    """Completion times of downloads of a few sizes, with and without a bulk
+    download next to them. idle_streams quiet connections stay open, as those
+    of a browser or a phone do."""
+    binary, pcap = variant_of(variant)
+    cmac, smac = net
+    here = os.path.dirname(os.path.abspath(__file__))
+    sp, cp = write_configs(variant, cmac, smac, conns, [7000, 7001, 5201], pcap)
+    tag = f"{variant}-fetch-c{conns}-{rep}"
+    procs = [subprocess.Popen(["ip", "netns", "exec", PQS, "python3", f"{here}/fetch.py", "serve", "7001"]),
+             subprocess.Popen(f"ip netns exec {PQS} iperf3 -s -B 127.0.0.1 -p 5201", shell=True,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+    srv = Paqet(PQS, f"{BIN}/{binary}", sp, f"{LOGS}/{tag}-server.log")
+    time.sleep(0.5)
+    cli = Paqet(PQC, f"{BIN}/{binary}", cp, f"{LOGS}/{tag}-client.log")
+    idle, bulk = os.environ.get("PQ_IDLE", "20"), int(os.environ.get("PQ_BULK", "1"))
+    probe = lambda: json.loads(sh(f"ip netns exec {PQC} python3 {here}/fetch.py get 7001 {secs} {idle}"))
+    try:
+        if not wait_port(PQC, 7001) or not wait_port(PQC, 5201):
+            raise RuntimeError("client forward did not come up")
+        time.sleep(1.5)
+        r = {"variant": variant, "conns": conns, "rep": rep, "bulk": bulk, "alone": probe()}
+        load = subprocess.Popen(f"ip netns exec {PQC} iperf3 -c 127.0.0.1 -p 5201 -t {secs + 7} -P {bulk} -R -J",
+                                shell=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        time.sleep(4)  # past slow start
+        r["loaded"] = probe()
+        out, _ = load.communicate(timeout=secs + 60)
+        try:
+            r["load_mbps"] = json.loads(out)["end"]["sum_received"]["bits_per_second"] / 1e6
+        except Exception:
+            r["load_mbps"] = None
+        return r
+    finally:
+        cli.stop()
+        srv.stop()
+        for p in procs:
+            p.kill()
+            p.wait()
+        sh(f"ip netns pids {PQS} | xargs -r kill", check=False)
+        time.sleep(0.3)
+
+
+DEFAULT_VARIANTS = ["old-libpcap", "old", "new-libpcap", "new"]
+
+
+def variant_of(name):
+    """NAME[-pprof][-libpcap] -> binary paqet-NAME[-pprof] and pcap settings."""
+    binary = name.removesuffix("-libpcap")
+    return f"paqet-{binary}", {"backend": "libpcap"} if binary != name else None
 
 
 def iperf_run(variant, net, conns, streams, reverse, secs, rep, profile=None):
-    binary, pcap = VARIANTS[variant]
+    binary, pcap = variant_of(variant)
     cmac, smac = net
     ports = [5201]
     sp, cp = write_configs(variant, cmac, smac, conns, ports, pcap)
     tag = f"{variant}-c{conns}-P{streams}-{'down' if reverse else 'up'}-{rep}"
     env = {"PAQET_PPROF": "127.0.0.1:6060"} if profile else None
-    srv = Paqet("pqs", f"{BIN}/{binary}", sp, f"{LOGS}/{tag}-server.log", env)
+    srv = Paqet(PQS, f"{BIN}/{binary}", sp, f"{LOGS}/{tag}-server.log", env)
     time.sleep(0.5)
-    cli = Paqet("pqc", f"{BIN}/{binary}", cp, f"{LOGS}/{tag}-client.log", env)
-    ip3 = subprocess.Popen("ip netns exec pqs iperf3 -s -B 127.0.0.1 -p 5201", shell=True,
+    cli = Paqet(PQC, f"{BIN}/{binary}", cp, f"{LOGS}/{tag}-client.log", env)
+    ip3 = subprocess.Popen(f"ip netns exec {PQS} iperf3 -s -B 127.0.0.1 -p 5201", shell=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        if not wait_port("pqc", 5201):
+        if not wait_port(PQC, 5201):
             raise RuntimeError("client forward did not come up")
         time.sleep(1.5)
         c0, s0, t0 = cpu_ticks(cli.p.pid), cpu_ticks(srv.p.pid), time.time()
         profs = []
         if profile:
-            for ns, who in (("pqc", "client"), ("pqs", "server")):
+            for ns, who in ((PQC, "client"), (PQS, "server")):
                 profs.append(subprocess.Popen(
                     f"ip netns exec {ns} curl -s -o {profile}-{who}.pprof 'http://127.0.0.1:6060/debug/pprof/profile?seconds={secs - 2}'",
                     shell=True))
-        out = sh(f"ip netns exec pqc iperf3 -c 127.0.0.1 -p 5201 -t {secs} -P {streams} {'-R' if reverse else ''} -J -O 1",
+        out = sh(f"ip netns exec {PQC} iperf3 -c 127.0.0.1 -p 5201 -t {secs} -P {streams} {'-R' if reverse else ''} -J -O 1",
                  check=False)
         c1, s1, t1 = cpu_ticks(cli.p.pid), cpu_ticks(srv.p.pid), time.time()
         for pr in profs:
@@ -359,7 +408,7 @@ def iperf_run(variant, net, conns, streams, reverse, secs, rep, profile=None):
         srv.stop()
         ip3.kill()
         ip3.wait()
-        sh("ip netns pids pqs | xargs -r kill", check=False)
+        sh(f"ip netns pids {PQS} | xargs -r kill", check=False)
         time.sleep(0.3)
 
 
@@ -374,25 +423,25 @@ def last_live_heap(log):
 
 def idle_run(variant, net, n, rep, heap=None):
     """RSS of both ends with n idle connections that each did one round trip."""
-    binary, pcap = VARIANTS[variant]
+    binary, pcap = variant_of(variant)
     cmac, smac = net
     here = os.path.dirname(os.path.abspath(__file__))
     sp, cp = write_configs(variant, cmac, smac, 1, [7000], pcap)
     tag = f"{variant}-idle{n}-{rep}"
-    echo = subprocess.Popen(["ip", "netns", "exec", "pqs", "python3", f"{here}/echo_server.py", "7000"])
+    echo = subprocess.Popen(["ip", "netns", "exec", PQS, "python3", f"{here}/echo_server.py", "7000"])
     env = {"GODEBUG": "gctrace=1"}
     if heap:
         env["PAQET_PPROF"] = "127.0.0.1:6060"
-    srv = Paqet("pqs", f"{BIN}/{binary}", sp, f"{LOGS}/{tag}-server.log", env)
+    srv = Paqet(PQS, f"{BIN}/{binary}", sp, f"{LOGS}/{tag}-server.log", env)
     time.sleep(0.5)
-    cli = Paqet("pqc", f"{BIN}/{binary}", cp, f"{LOGS}/{tag}-client.log", env)
+    cli = Paqet(PQC, f"{BIN}/{binary}", cp, f"{LOGS}/{tag}-client.log", env)
     opener = None
     try:
-        if not wait_port("pqc", 7000):
+        if not wait_port(PQC, 7000):
             raise RuntimeError("client forward did not come up")
         time.sleep(1)
         base = (mem_kb(cli.p.pid, "VmRSS"), mem_kb(srv.p.pid, "VmRSS"))
-        opener = subprocess.Popen(["ip", "netns", "exec", "pqc", "python3", f"{here}/opener.py", "7000", str(n)],
+        opener = subprocess.Popen(["ip", "netns", "exec", PQC, "python3", f"{here}/opener.py", "7000", str(n)],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         status = opener.stdout.readline().strip()
         t0 = time.time()
@@ -403,7 +452,7 @@ def idle_run(variant, net, n, rep, heap=None):
             r[f"rss_mb_t{at}"] = [mem_kb(cli.p.pid, "VmRSS") / 1024, mem_kb(srv.p.pid, "VmRSS") / 1024]
         r["peak_rss_mb"] = [mem_kb(cli.p.pid, "VmHWM") / 1024, mem_kb(srv.p.pid, "VmHWM") / 1024]
         if heap:
-            for ns, who in (("pqc", "client"), ("pqs", "server")):
+            for ns, who in ((PQC, "client"), (PQS, "server")):
                 # Two GCs: the first moves sync.Pool contents to the victim
                 # cache, the second frees them.
                 sh(f"ip netns exec {ns} curl -s -o /dev/null 'http://127.0.0.1:6060/debug/pprof/heap?gc=1'")
@@ -427,7 +476,7 @@ def main():
     suite = sys.argv[1]
     reps = int(sys.argv[2]) if len(sys.argv) > 2 else 3
     secs = int(sys.argv[3]) if len(sys.argv) > 3 else 10
-    variants = sys.argv[4].split(",") if len(sys.argv) > 4 else [v for v in VARIANTS if v != "new-pprof"]
+    variants = sys.argv[4].split(",") if len(sys.argv) > 4 else DEFAULT_VARIANTS
     nets = {
         "lan": dict(),                                     # CPU bound
         "wan": dict(delay_ms=20, loss=0.1),                # 40ms RTT, 0.1% loss each way
@@ -435,6 +484,9 @@ def main():
         # limit counts the packets in its delay line too: ~2900 full-size
         # packets are in flight at this rate, so 4500 leaves a ~30 ms queue.
         "hel": dict(delay_ms=58, rate="550mbit", limit=4500),
+        # The path between the two production servers: 90 ms, ~700 Mbit/s.
+        "path": dict(delay_ms=45, rate="700mbit", limit=5000),
+        "path-loss": dict(delay_ms=45, rate="700mbit", limit=5000, loss=0.5),
         "hel-loss": dict(delay_ms=58, rate="550mbit", limit=4500, loss=0.5),
         # A slow home line on the same path, with ~200 ms of queue.
         "slow": dict(delay_ms=58, rate="30mbit", limit=750),
@@ -446,14 +498,15 @@ def main():
         "multi": [(4, 8)],
         "prod": [(8, 8)],
     }
-    if suite.startswith("lat:"):
-        net_name = suite.split(":")[1]
+    if suite.startswith(("lat:", "fetch:")):
+        kind, net_name = suite.split(":")
+        run = latency_run if kind == "lat" else fetch_run
         net = setup_net(**nets[net_name])
-        out = open(f"{W}/results-lat-{net_name}-{time.strftime('%H%M%S')}.jsonl", "w")
+        out = open(f"{W}/results-{kind}-{net_name}-{time.strftime('%H%M%S')}.jsonl", "w")
         for rep in range(reps):
             for v in variants:
                 try:
-                    r = latency_run(v, net, 8, secs, rep)
+                    r = run(v, net, 8, secs, rep)
                 except Exception as e:
                     r = {"variant": v, "rep": rep, "error": str(e)}
                 r["net"] = net_name
@@ -497,7 +550,8 @@ def main():
             for conns, streams in cases[case_name]:
                 for v in variants:
                     try:
-                        r = iperf_run(v, net, conns, streams, reverse, secs, rep)
+                        prof = f"{W}/prof-{net_name}-{v}-{'down' if reverse else 'up'}" if "-pprof" in v else None
+                        r = iperf_run(v, net, conns, streams, reverse, secs, rep, profile=prof)
                     except Exception as e:
                         r = {"variant": v, "conns": conns, "streams": streams, "dir": "down" if reverse else "up",
                              "rep": rep, "error": str(e)}
