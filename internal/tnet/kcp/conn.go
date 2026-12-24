@@ -27,8 +27,8 @@ func (c *Conn) UserName() string {
 	return c.User.Name
 }
 
-func (c *Conn) OpenStrm() (tnet.Strm, error) {
-	strm, err := c.Session.OpenStream()
+func (c *Conn) OpenStrm(first []byte) (tnet.Strm, error) {
+	strm, err := c.Session.OpenStreamWith(first)
 	if err != nil {
 		return nil, err
 	}

@@ -213,7 +213,7 @@ func dialUser(t *testing.T, h *hub, srv *testServer, ip byte, port int, block, k
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close(); pc.Close() })
-	s, err := c.OpenStrm()
+	s, err := c.OpenStrm(nil)
 	if err != nil {
 		t.Fatal(err)
 	}

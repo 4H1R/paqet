@@ -22,29 +22,22 @@ func (c *Client) UDP(ctx context.Context, lAddr, tAddr string) (tnet.Strm, bool,
 	}
 	c.udpPool.mu.RUnlock()
 
-	strm, err := c.newStrm(ctx)
+	taddr, err := tnet.NewAddr(tAddr)
+	if err != nil {
+		flog.Debugf("invalid UDP address %s: %v", tAddr, err)
+		return nil, false, 0, err
+	}
+	p := protocol.Proto{Type: protocol.PUDP, Addr: taddr}
+	hdr, err := p.Bytes()
+	if err != nil {
+		return nil, false, 0, err
+	}
+
+	strm, err := c.newStrm(ctx, hdr)
 	if err != nil {
 		flog.Debugf("failed to create stream for UDP %s -> %s: %v", lAddr, tAddr, err)
 		return nil, false, 0, err
 	}
-
-	taddr, err := tnet.NewAddr(tAddr)
-	if err != nil {
-		flog.Debugf("invalid UDP address %s: %v", tAddr, err)
-		strm.Close()
-		return nil, false, 0, err
-	}
-
-	stop := context.AfterFunc(ctx, func() { strm.Close() })
-	p := protocol.Proto{Type: protocol.PUDP, Addr: taddr}
-	err = p.Write(strm)
-	if err != nil {
-		stop()
-		flog.Debugf("failed to write UDP protocol for %s -> %s on stream %d: %v", lAddr, tAddr, strm.SID(), err)
-		strm.Close()
-		return nil, false, 0, err
-	}
-	stop()
 
 	c.udpPool.mu.Lock()
 	if u, ok := c.udpPool.strms[key]; ok {

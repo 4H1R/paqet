@@ -88,7 +88,8 @@ type writeRequest struct {
 	class  CLASSID
 	frame  Frame
 	seq    uint32
-	result chan writeResult
+	urgent bool             // paqet patch: goes before other streams' data
+	result chan writeResult // nil if nobody waits
 }
 
 // writeResult records the payload bytes written and any resulting error.
@@ -189,6 +190,24 @@ func (s *Session) allocStreamID() (uint32, bool) {
 
 // OpenStream opens a new stream on the session.
 func (s *Session) OpenStream() (*Stream, error) {
+	return s.openStream(nil, true)
+}
+
+// OpenStreamWith opens a new stream that starts with first, sent in the same
+// write as the SYN. first must fit in one frame and not change afterwards.
+//
+// paqet patch: it returns once the SYN is queued, not once it is written. What
+// the caller writes next can then follow right behind it. If the SYN cannot be
+// written the session is over, and the stream reports that.
+func (s *Session) OpenStreamWith(first []byte) (*Stream, error) {
+	return s.openStream(first, false)
+}
+
+func (s *Session) openStream(first []byte, wait bool) (*Stream, error) {
+	if len(first) > s.config.MaxFrameSize {
+		return nil, io.ErrShortBuffer
+	}
+
 	if s.IsClosed() {
 		return nil, io.ErrClosedPipe
 	}
@@ -212,7 +231,17 @@ func (s *Session) OpenStream() (*Stream, error) {
 	// not discarded by recvLoop as belonging to an unknown stream.
 	s.streams.Store(sid, stream)
 
-	_, err := s.writeControlFrame(newFrame(byte(s.config.Version), cmdSYN, sid))
+	syn := newFrame(byte(s.config.Version), cmdSYN, sid)
+	syn.data = first
+	stream.numWritten.Store(uint32(len(first)))
+	var err error
+	if wait {
+		_, err = s.writeControlFrame(syn)
+	} else {
+		timer := time.NewTimer(openCloseTimeout)
+		err = postFrame(s, syn, timer.C)
+		timer.Stop()
+	}
 	if err != nil {
 		goto cleanup
 	}
@@ -683,7 +712,7 @@ func (s *Session) discardPendingWrites() {
 	for {
 		select {
 		case req := <-s.shaper:
-			resultChanPool.Put(req.result)
+			recycleResult(req)
 		default:
 			goto drain_queue
 		}
@@ -696,6 +725,13 @@ drain_queue:
 			return
 		}
 
+		recycleResult(req)
+	}
+}
+
+// recycleResult returns a request's result channel, if it has one, to the pool.
+func recycleResult(req writeRequest) {
+	if req.result != nil {
 		resultChanPool.Put(req.result)
 	}
 }
@@ -726,10 +762,10 @@ func (s *Session) sendLoop() {
 	})
 
 	if ok {
-		buf = make([]byte, synFramesSize)
+		buf = make([]byte, synFramesSize+headerSize)
 		vec = make([][]byte, 2)
 	} else {
-		buf = make([]byte, (1<<16)+headerSize)
+		buf = make([]byte, (1<<16)+synFramesSize+headerSize)
 	}
 
 	var n int
@@ -754,29 +790,29 @@ EVENT_LOOP:
 				binary.LittleEndian.PutUint16(buf[2:], uint16(len(request.frame.data)))
 				binary.LittleEndian.PutUint32(buf[4:], request.frame.sid)
 
-				if request.frame.cmd == cmdSYN && s.config.Version == 2 {
-					n, err = s.conn.Write(synFrames(buf, s.config.MaxStreamBuffer))
-					if err == nil && n != synFramesSize {
-						err = io.ErrShortWrite
-					}
-					n = headerSize // a SYN carries no payload
-				} else if len(vec) > 0 {
+				hdr := headerSize
+				if request.frame.cmd == cmdSYN {
+					hdr = s.synFrames(buf, len(request.frame.data))
+				}
+				if len(vec) > 0 {
 					// Write the header and payload separately when supported.
-					vec[0] = buf[:headerSize]
+					vec[0] = buf[:hdr]
 					vec[1] = request.frame.data
 					n, err = bw.WriteBuffers(vec)
 				} else {
-					copy(buf[headerSize:], request.frame.data)
-					n, err = s.conn.Write(buf[:headerSize+len(request.frame.data)])
+					copy(buf[hdr:], request.frame.data)
+					n, err = s.conn.Write(buf[:hdr+len(request.frame.data)])
 				}
-				if err == nil && n != headerSize+len(request.frame.data) {
+				if err == nil && n != hdr+len(request.frame.data) {
 					err = io.ErrShortWrite
 				}
 
-				n -= headerSize
+				n -= hdr
 				n = max(n, 0)
 
-				request.result <- writeResult{n: n, err: err}
+				if request.result != nil {
+					request.result <- writeResult{n: n, err: err}
+				}
 
 				// Stop the writer after recording an underlying connection error.
 				if err != nil {
@@ -792,23 +828,52 @@ EVENT_LOOP:
 	close(s.writeDone)
 }
 
-// synFramesSize is the size of what synFrames returns.
+// synFramesSize is the size of a SYN and the window update that follows it.
 const synFramesSize = headerSize + headerSize + szCmdUPD
 
-// synFrames appends a window update to the SYN header at the start of buf, to
-// go out in the same write.
+// synFrames completes the SYN header at the start of buf with what goes out in
+// the same write: a window update, and the header of a data frame if the stream
+// starts with n bytes of data. It returns the size of it all.
 //
 // paqet patch: upstream announces the receive window only once the first data
 // was read. Until then the peer sends no more than its initial estimate, which
 // costs every larger download one more round trip.
-func synFrames(buf []byte, window int) []byte {
-	upd := buf[headerSize:synFramesSize]
-	copy(upd, buf[:headerSize]) // same version and stream
-	upd[1] = cmdUPD
-	binary.LittleEndian.PutUint16(upd[2:], szCmdUPD)
-	binary.LittleEndian.PutUint32(upd[headerSize:], 0) // nothing consumed yet
-	binary.LittleEndian.PutUint32(upd[headerSize+4:], uint32(window))
-	return buf[:synFramesSize]
+func (s *Session) synFrames(buf []byte, n int) int {
+	syn, size := buf[:headerSize], headerSize
+	binary.LittleEndian.PutUint16(syn[2:], 0)
+	if s.config.Version == 2 {
+		upd := buf[size:]
+		copy(upd, syn) // same version and stream
+		upd[1] = cmdUPD
+		binary.LittleEndian.PutUint16(upd[2:], szCmdUPD)
+		binary.LittleEndian.PutUint32(upd[headerSize:], 0) // nothing consumed yet
+		binary.LittleEndian.PutUint32(upd[headerSize+4:], uint32(s.config.MaxStreamBuffer))
+		size = synFramesSize
+	}
+	if n > 0 {
+		psh := buf[size:]
+		copy(psh, syn)
+		psh[1] = cmdPSH
+		binary.LittleEndian.PutUint16(psh[2:], uint16(n))
+		size += headerSize
+	}
+	return size
+}
+
+// postFrame queues a control frame and does not wait until it is written. A
+// failure to write ends the session, which whatever uses it next reports.
+func postFrame[T any](s *Session, f Frame, deadline <-chan T) error {
+	if s.IsClosed() {
+		return io.ErrClosedPipe
+	}
+	if s.writeClosed.Load() {
+		return s.writeErr
+	}
+	if !s.activeCall.Add(1) {
+		return io.ErrClosedPipe
+	}
+	defer s.activeCall.Done()
+	return sendWriteRequest(s, writeRequest{class: CLSCTRL, frame: f, seq: s.requestID.Add(1), urgent: true}, deadline)
 }
 
 // writeControlFrame queues a control frame and waits up to openCloseTimeout
@@ -875,6 +940,7 @@ func writeFrameInternal[T any](s *Session, f Frame, deadline <-chan T, class CLA
 			class:  class,
 			frame:  f,
 			seq:    s.requestID.Add(1),
+			urgent: class == CLSCTRL || f.early,
 			result: resultCh,
 		},
 		deadline,

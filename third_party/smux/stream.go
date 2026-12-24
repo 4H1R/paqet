@@ -549,8 +549,9 @@ func (s *stream) sendWindowUpdate(consumed uint32) error {
 	binary.LittleEndian.PutUint32(hdr[:], consumed)
 	binary.LittleEndian.PutUint32(hdr[4:], uint32(s.sess.config.MaxStreamBuffer))
 	frame.data = hdr[:]
-	_, err := writeFrameInternal(s.sess, frame, s.readDeadline.Done(), CLSCTRL) // Keep flow-control updates ahead of data frames.
-	return err
+	// paqet patch: do not wait until it is written. The reader has data to
+	// deliver, and next to bulk data in the other direction that takes a while.
+	return postFrame(s.sess, frame, s.readDeadline.Done())
 }
 
 // waitRead blocks until a read condition changes, the stream or session read
@@ -757,6 +758,10 @@ func (s *stream) writeV1(b []byte) (n int, err error) {
 	return sent, nil
 }
 
+// earlyBytes is how much of a stream's first data goes ahead of the bulk data
+// of others: a request, or a small response.
+const earlyBytes = 16 << 10
+
 // writeV2 sends data frames subject to the peer's advertised receive window.
 func (s *stream) writeV2(b []byte) (n int, err error) {
 	// An empty write has nothing to send.
@@ -774,6 +779,7 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 	// Split the input into frames, respecting the peer's receive window.
 	sent := 0
 	frame := newFrame(byte(s.sess.config.Version), cmdPSH, s.id)
+	frame.early = true
 
 	for {
 		// Calculate bytes in flight within this stream's sliding window.
@@ -804,6 +810,7 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 				size := min(len(bts), s.frameSize)
 				frame.data = bts[:size]
 
+				frame.early = frame.early && s.numWritten.Load() < earlyBytes
 				s.numWritten.Add(uint32(size))
 				nw, err := writeFrameInternal(s.sess, frame, s.writeDeadline.Done(), CLSDATA)
 				sent += nw

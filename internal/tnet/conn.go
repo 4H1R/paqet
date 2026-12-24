@@ -6,7 +6,9 @@ import (
 )
 
 type Conn interface {
-	OpenStrm() (Strm, error)
+	// OpenStrm opens a stream that starts with first, sent in one packet with
+	// the request to open it. It does not wait until that is sent.
+	OpenStrm(first []byte) (Strm, error)
 	AcceptStrm() (Strm, error)
 	Close() error
 	// IsClosed reports whether the multiplexed session is dead and must be redialed.

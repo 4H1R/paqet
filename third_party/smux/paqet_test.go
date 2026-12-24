@@ -144,3 +144,151 @@ func TestInitialWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenWithDataIsOneWrite(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		a, b := net.Pipe()
+		conn := &writesConn{Conn: a}
+		cfg := testConfig(1 << 20)
+		cfg.Version = version
+		cli, err := Client(conn, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cli.Close()
+		srv, err := Server(b, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srv.Close()
+
+		st, err := cli.OpenStreamWith([]byte("hello "))
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer, err := srv.AcceptStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, 6)
+		if _, err := io.ReadFull(peer, got); err != nil || string(got) != "hello " {
+			t.Errorf("version %d: read %q, %v", version, got, err)
+		}
+		conn.mu.Lock()
+		writes := len(conn.writes)
+		conn.mu.Unlock()
+		if writes != 1 {
+			t.Errorf("version %d: %d writes, want 1", version, writes)
+		}
+		go func() {
+			st.Write([]byte("world"))
+			st.CloseWrite()
+		}()
+		peer.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if got, err := io.ReadAll(peer); err != nil || string(got) != "world" {
+			t.Errorf("version %d: read %q, %v", version, got, err)
+		}
+	}
+}
+
+func TestOpenWithTooMuchData(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	cfg := testConfig(1 << 20)
+	sess, err := Client(a, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if _, err := sess.OpenStreamWith(make([]byte, cfg.MaxFrameSize+1)); err == nil {
+		t.Error("opened a stream with more data than a frame holds")
+	}
+	if n := sess.NumStreams(); n != 0 {
+		t.Errorf("%d streams left behind", n)
+	}
+}
+
+// New streams' first data goes ahead of bulk data, in order, without
+// stopping it.
+func TestShaperUrgentFirst(t *testing.T) {
+	sq := NewShaperQueue()
+	seq := uint32(0)
+	push := func(sid uint32, urgent bool) {
+		seq++
+		sq.Push(writeRequest{class: CLSDATA, frame: Frame{sid: sid}, seq: seq, urgent: urgent})
+	}
+	for range 4 {
+		push(1, false)
+		push(3, false)
+	}
+	for range 2 * urgentShare {
+		push(5, true)
+	}
+	var last uint32
+	urgent, bulk := 0, 0
+	for sq.Len() > 0 {
+		req, ok := sq.Pop()
+		if !ok {
+			t.Fatal("queue is not empty but returned nothing")
+		}
+		if !req.urgent {
+			bulk++
+			if want := urgent / urgentShare; urgent < 2*urgentShare && bulk != want {
+				t.Fatalf("%d bulk requests after %d urgent ones, want %d", bulk, urgent, want)
+			}
+			continue
+		}
+		urgent++
+		if req.seq < last {
+			t.Fatalf("urgent request %d after %d", req.seq, last)
+		}
+		last = req.seq
+	}
+	if urgent != 2*urgentShare || bulk != 8 {
+		t.Errorf("popped %d urgent and %d bulk requests", urgent, bulk)
+	}
+}
+
+// A stream closed right after it was opened must not leave one at the peer,
+// even if its SYN is still queued then.
+func TestShaperKeepsOrderWithinStream(t *testing.T) {
+	sq := NewShaperQueue()
+	sq.Push(writeRequest{class: CLSDATA, frame: Frame{sid: 1, cmd: cmdPSH}, seq: 1})
+	seq := uint32(1)
+	for sid := uint32(3); sid < 3+4*urgentShare; sid += 2 {
+		sq.Push(writeRequest{class: CLSCTRL, frame: Frame{sid: sid, cmd: cmdSYN}, seq: seq + 1, urgent: true})
+		sq.Push(writeRequest{class: CLSDATA, frame: Frame{sid: sid, cmd: cmdFIN}, seq: seq + 2})
+		seq += 2
+	}
+	open := map[uint32]bool{}
+	for {
+		req, ok := sq.Pop()
+		if !ok {
+			break
+		}
+		switch req.frame.cmd {
+		case cmdSYN:
+			open[req.frame.sid] = true
+		case cmdFIN:
+			if !open[req.frame.sid] {
+				t.Fatalf("FIN of stream %d before its SYN", req.frame.sid)
+			}
+		}
+	}
+	if len(sq.urgentOf) != 0 {
+		t.Errorf("still counts %d streams", len(sq.urgentOf))
+	}
+}
+
+// A pending window update must not carry a FIN past data that still waits.
+func TestShaperKeepsFINAfterData(t *testing.T) {
+	sq := NewShaperQueue()
+	sq.Push(writeRequest{class: CLSDATA, frame: Frame{sid: 1, cmd: cmdPSH}, seq: 1})
+	sq.Push(writeRequest{class: CLSCTRL, frame: Frame{sid: 1, cmd: cmdUPD}, seq: 2, urgent: true})
+	sq.Push(writeRequest{class: CLSDATA, frame: Frame{sid: 1, cmd: cmdFIN}, seq: 3})
+	for i, want := range []byte{cmdUPD, cmdPSH, cmdFIN} {
+		if req, ok := sq.Pop(); !ok || req.frame.cmd != want {
+			t.Fatalf("pop %d: command %d (%v), want %d", i, req.frame.cmd, ok, want)
+		}
+	}
+}

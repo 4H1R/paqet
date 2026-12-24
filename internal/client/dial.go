@@ -52,7 +52,7 @@ func (c *Client) pick() *timedConn {
 	return best
 }
 
-func (c *Client) newStrm(parent context.Context) (tnet.Strm, error) {
+func (c *Client) newStrm(parent context.Context, first []byte) (tnet.Strm, error) {
 	ctx, cancel := context.WithTimeout(parent, retryWait)
 	defer cancel()
 
@@ -61,7 +61,7 @@ func (c *Client) newStrm(parent context.Context) (tnet.Strm, error) {
 		tc := c.pick()
 		conn, err := tc.get()
 		if err == nil {
-			strm, serr := conn.OpenStrm()
+			strm, serr := conn.OpenStrm(first)
 			if serr == nil {
 				return strm, nil
 			}

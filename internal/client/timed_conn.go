@@ -168,7 +168,7 @@ func (tc *timedConn) close() {
 }
 
 func sendTCPF(conn tnet.Conn, f []conf.TCPF) error {
-	strm, err := conn.OpenStrm()
+	strm, err := conn.OpenStrm(nil)
 	if err != nil {
 		return err
 	}

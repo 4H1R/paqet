@@ -24,4 +24,21 @@ assumes 1 MiB instead of 256 KiB, or its own `MaxStreamBuffer` if that is
 smaller (but at least 256 KiB). Receivers do not enforce a limit per stream;
 the limit for the whole session is unaffected.
 
+## Streams open without waiting (`session.go`, `stream.go`)
+
+`OpenStreamWith` sends the first bytes of a stream in the same write as the SYN
+and returns once that is queued. Upstream waits until the SYN is written, and
+again for each write after it. Next to an upload every one of these waits lasts
+until the transport has room, which took hundreds of milliseconds on a slow
+line. Window updates are queued without waiting too: after its first read, a
+stream could not go on before the update was written.
+
+## First data before bulk data (`shaper.go`)
+
+Upstream serves streams in turn, so a new stream waits for one frame (up to
+32 KB with paqet) of every busy one, for each of its own. Control frames and
+the first 16 KB of each stream now go first. One request in nine is still taken
+from the other streams, so that many new streams cannot stop a transfer. The
+order within a stream is kept.
+
 Tests: `paqet_test.go`.

@@ -68,6 +68,8 @@ type Frame struct {
 	cmd  byte   // command
 	sid  uint32 // stream id
 	data []byte // payload
+
+	early bool // paqet patch: among the first data of its stream
 }
 
 // newFrame creates a frame with the given version, command, and stream ID.

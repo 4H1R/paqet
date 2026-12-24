@@ -74,7 +74,17 @@ type shaperQueue struct {
 	rrList  *list.List    // list of sid (RR queue)
 	next    *list.Element // next node to pop
 	mu      sync.Mutex
+
+	// paqet patch: control frames and the first data of each stream, served in
+	// the order they came, before the streams above.
+	urgent    shaperHeap
+	urgentOf  map[uint32]int // how many of them each stream has
+	urgentRun int            // urgent requests popped in a row
 }
+
+// urgentShare is how many urgent requests go out for each one of the streams
+// that wait behind them.
+const urgentShare = 8
 
 // shaperHeapPool reduces allocation of shaperHeap objects
 var shaperHeapPool = sync.Pool{
@@ -87,8 +97,9 @@ var shaperHeapPool = sync.Pool{
 // NewShaperQueue creates an empty queue for fairly scheduling stream writes.
 func NewShaperQueue() *shaperQueue {
 	return &shaperQueue{
-		streams: make(map[uint32]*shaperHeap),
-		rrList:  list.New(),
+		streams:  make(map[uint32]*shaperHeap),
+		rrList:   list.New(),
+		urgentOf: make(map[uint32]int),
 	}
 }
 
@@ -97,8 +108,19 @@ func (sq *shaperQueue) Push(req writeRequest) {
 	sq.mu.Lock()
 	defer sq.mu.Unlock()
 
-	// create heap for the stream if not exists.
+	// Nothing may overtake an urgent request of its own stream: the peer ignores
+	// a FIN that comes before the SYN, and would keep the stream forever.
+	// Nor may it overtake data that waits below.
 	sid := req.frame.sid
+	if req.urgent || sq.urgentOf[sid] > 0 && sq.streams[sid] == nil {
+		req.class = CLSCTRL // all the same, so only the order counts
+		sq.urgentOf[sid]++
+		heap.Push(&sq.urgent, req)
+		sq.count.Add(1)
+		return
+	}
+
+	// create heap for the stream if not exists.
 	if _, ok := sq.streams[sid]; !ok {
 		// get heap from pool
 		h := shaperHeapPool.Get().(*shaperHeap)
@@ -120,6 +142,17 @@ func (sq *shaperQueue) Push(req writeRequest) {
 func (sq *shaperQueue) Pop() (req writeRequest, ok bool) {
 	sq.mu.Lock()
 	defer sq.mu.Unlock()
+
+	if len(sq.urgent) > 0 && (sq.next == nil || sq.urgentRun < urgentShare) {
+		sq.urgentRun++
+		sq.count.Add(-1)
+		req := heap.Pop(&sq.urgent).(writeRequest)
+		if sq.urgentOf[req.frame.sid]--; sq.urgentOf[req.frame.sid] == 0 {
+			delete(sq.urgentOf, req.frame.sid)
+		}
+		return req, true
+	}
+	sq.urgentRun = 0
 
 	// if there are no streams, return false
 	if sq.next == nil || sq.count.Load() == 0 {

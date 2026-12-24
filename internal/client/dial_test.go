@@ -22,7 +22,7 @@ type fakeConn struct {
 
 var errGoAway = errors.New("stream id overflows, should start a new connection")
 
-func (f *fakeConn) OpenStrm() (tnet.Strm, error) {
+func (f *fakeConn) OpenStrm([]byte) (tnet.Strm, error) {
 	if f.closed.Load() {
 		return nil, net.ErrClosed
 	}
@@ -125,7 +125,7 @@ func TestNewStrmRedialsDeadConn(t *testing.T) {
 		return fresh, nil
 	})}}
 
-	s, err := c.newStrm(context.Background())
+	s, err := c.newStrm(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestNewStrmOpensNoExtraStreams(t *testing.T) {
 	live := &fakeConn{}
 	c := &Client{conns: []*timedConn{slot(live, noDial)}}
 	for range 5 {
-		s, err := c.newStrm(context.Background())
+		s, err := c.newStrm(context.Background(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +160,7 @@ func TestNewStrmBacksOffAndHonorsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, err := c.newStrm(ctx); err == nil {
+	if _, err := c.newStrm(ctx, nil); err == nil {
 		t.Fatal("expected error")
 	}
 	if time.Since(start) > time.Second {
@@ -176,7 +176,7 @@ func TestClosedSlotStopsRetrying(t *testing.T) {
 	tc := slot(&fakeConn{}, noDial)
 	tc.close()
 	c := &Client{conns: []*timedConn{tc}}
-	if _, err := c.newStrm(context.Background()); !errors.Is(err, errClientClosed) {
+	if _, err := c.newStrm(context.Background(), nil); !errors.Is(err, errClientClosed) {
 		t.Fatalf("got %v, want errClientClosed", err)
 	}
 }
@@ -188,7 +188,7 @@ func TestNewStrmReplacesSessionThatRefusesStreams(t *testing.T) {
 	tc := slot(stuck, func() (tnet.Conn, error) { return fresh, nil })
 	c := &Client{conns: []*timedConn{tc}}
 
-	s, err := c.newStrm(context.Background())
+	s, err := c.newStrm(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("a session refusing streams must be replaced, got %v", err)
 	}
@@ -249,7 +249,7 @@ func TestNewStrmReportsCallerCancellation(t *testing.T) {
 	})}}
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(80*time.Millisecond, cancel)
-	if _, err := c.newStrm(ctx); !errors.Is(err, context.Canceled) || errors.Is(err, errNoConn) {
+	if _, err := c.newStrm(ctx, nil); !errors.Is(err, context.Canceled) || errors.Is(err, errNoConn) {
 		t.Fatalf("caller cancellation should surface as context.Canceled, got %v", err)
 	}
 }

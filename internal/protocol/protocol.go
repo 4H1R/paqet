@@ -98,6 +98,16 @@ func readFull(r io.Reader, n int) ([]byte, error) {
 }
 
 func (p *Proto) Write(w io.Writer) error {
+	b, err := p.Bytes()
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(b)
+	return err
+}
+
+// Bytes returns the message as Write sends it.
+func (p *Proto) Bytes() ([]byte, error) {
 	body := make([]byte, 0, 64)
 
 	switch p.Type {
@@ -106,14 +116,14 @@ func (p *Proto) Write(w io.Writer) error {
 
 	case PTCP, PUDP:
 		if p.Addr == nil {
-			return errors.New("protocol: address required")
+			return nil, errors.New("protocol: address required")
 		}
 		host := []byte(p.Addr.Host)
 		if len(host) > maxHostLen {
-			return fmt.Errorf("protocol: host length %d exceeds max %d", len(host), maxHostLen)
+			return nil, fmt.Errorf("protocol: host length %d exceeds max %d", len(host), maxHostLen)
 		}
 		if p.Addr.Port < 0 || p.Addr.Port > maxPort {
-			return fmt.Errorf("protocol: port %d out of range", p.Addr.Port)
+			return nil, fmt.Errorf("protocol: port %d out of range", p.Addr.Port)
 		}
 		body = append(body, byte(len(host)))
 		body = append(body, host...)
@@ -121,7 +131,7 @@ func (p *Proto) Write(w io.Writer) error {
 
 	case PTCPF:
 		if len(p.TCPF) > maxTCPFCount {
-			return fmt.Errorf("protocol: tcpf count %d exceeds max %d", len(p.TCPF), maxTCPFCount)
+			return nil, fmt.Errorf("protocol: tcpf count %d exceeds max %d", len(p.TCPF), maxTCPFCount)
 		}
 		body = append(body, byte(len(p.TCPF)))
 		for _, f := range p.TCPF {
@@ -129,20 +139,18 @@ func (p *Proto) Write(w io.Writer) error {
 		}
 
 	default:
-		return errors.New("protocol: unknown message type")
+		return nil, errors.New("protocol: unknown message type")
 	}
 
 	if len(body) > maxBodyLen {
-		return fmt.Errorf("protocol: body length %d exceeds max %d", len(body), maxBodyLen)
+		return nil, fmt.Errorf("protocol: body length %d exceeds max %d", len(body), maxBodyLen)
 	}
 
 	buf := make([]byte, 0, headerLen+len(body))
 	buf = append(buf, MAGIC, VERSION, p.Type)
 	buf = binary.BigEndian.AppendUint16(buf, uint16(len(body)))
 	buf = append(buf, body...)
-
-	_, err := w.Write(buf)
-	return err
+	return buf, nil
 }
 
 func (p *Proto) Read(r io.Reader) error {

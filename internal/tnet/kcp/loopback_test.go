@@ -124,7 +124,7 @@ func pipe(t testing.TB, n *memNet, cfg *conf.KCP) (client, server io.ReadWriteCl
 	}
 	t.Cleanup(func() { c.Close(); l.Close(); ca.Close() })
 
-	cs, err := c.OpenStrm()
+	cs, err := c.OpenStrm(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
