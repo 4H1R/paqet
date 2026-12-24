@@ -4,6 +4,7 @@
 Usage (root, Linux): bench.py SUITE [REPS] [SECS] [VARIANTS]
   SUITE: lan:single | wan:single | lan:multi | idle:N | idleheap:N | profile:lan:up|down
          path:prod | fetch:NET (completion time of small downloads)
+         page:NET (time to first byte and page loads over SOCKS)
          hel:prod | hel-loss:prod | hel-jitter:prod | slow:prod | lat:NET
 
 The hel* links emulate the Helsinki server path (116 ms RTT, ~550 Mbit/s
@@ -13,7 +14,8 @@ bottleneck with a finite queue). Environment knobs:
   PQ_WND=1024          sndwnd/rcvwnd for PQ_PROFILE=prod (default 2048)
   PQ_STREAMBUF, PQ_SMUXBUF   smux buffers in bytes for PQ_PROFILE=prod
   PQ_NOCONGESTION=1    congestion setting for PQ_PROFILE=prod (default: the preset's)
-  PQ_LOAD=up           load lat: with uploads instead of downloads
+  PQ_LOAD=up           load lat: and page: with uploads instead of downloads
+  PQ_BULK, PQ_PARALLEL parallel bulk streams (page: 8, fetch: 1), objects at a time (page: 12)
   PQ_DIRS=down         directions to run (default up,down)
   PQ_SERVER_CPUS=2     pin the paqet server to these CPUs (taskset list)
   PQ_LANE=1            suffix of the namespace names, to run several benches at once
@@ -138,7 +140,7 @@ def kcp_block(role):
 """
 
 
-def write_configs(variant, client_mac, server_mac, conns, forwards, extra_pcap):
+def write_configs(variant, client_mac, server_mac, conns, forwards, extra_pcap, socks=None):
     pcap = ""
     server_pcap = dict(extra_pcap or {})
     if os.environ.get("PQ_PROFILE") == "prod":
@@ -165,6 +167,8 @@ network:
   kcp:
 {kcp_block("server")}"""
     fwd = "".join(f'  - listen: "127.0.0.1:{p}"\n    target: "127.0.0.1:{p}"\n    protocol: tcp\n' for p in forwards)
+    if socks:
+        fwd += f'socks5:\n  - listen: "127.0.0.1:{socks}"\n'
     client = f"""role: client
 log:
   level: error
@@ -345,6 +349,47 @@ def fetch_run(variant, net, conns, secs, rep):
         time.sleep(0.3)
 
 
+def page_run(variant, net, conns, secs, rep):
+    """Time to first byte and page loads over SOCKS, alone and next to bulk."""
+    client_bin, server_bin, pcap = variant_of(variant)
+    cmac, smac = net
+    here = os.path.dirname(os.path.abspath(__file__))
+    sp, cp = write_configs(variant, cmac, smac, conns, [5201], pcap, socks=1080)
+    tag = f"{variant}-page-c{conns}-{rep}"
+    up, bulk = os.environ.get("PQ_LOAD") == "up", int(os.environ.get("PQ_BULK", "8"))
+    parallel = os.environ.get("PQ_PARALLEL", "12")
+    procs = [subprocess.Popen(["ip", "netns", "exec", PQS, "python3", f"{here}/page.py", "serve", "7001"]),
+             subprocess.Popen(f"ip netns exec {PQS} iperf3 -s -B 127.0.0.1 -p 5201", shell=True,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+    srv = Paqet(PQS, f"{BIN}/{server_bin}", sp, f"{LOGS}/{tag}-server.log")
+    time.sleep(0.5)
+    cli = Paqet(PQC, f"{BIN}/{client_bin}", cp, f"{LOGS}/{tag}-client.log")
+    probe = lambda: json.loads(sh(f"ip netns exec {PQC} python3 {here}/page.py get 1080 7001 {secs} {parallel}"))
+    try:
+        if not wait_port(PQC, 1080) or not wait_port(PQC, 5201):
+            raise RuntimeError("client did not come up")
+        time.sleep(1.5)
+        r = {"variant": variant, "conns": conns, "rep": rep, "dir": "pg-up" if up else "pg-dn", "alone": probe()}
+        load = subprocess.Popen(f"ip netns exec {PQC} iperf3 -c 127.0.0.1 -p 5201 -t {secs + 7} -P {bulk} {'' if up else '-R'} -J",
+                                shell=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        time.sleep(4)  # past slow start
+        r["loaded"] = probe()
+        out, _ = load.communicate(timeout=secs + 60)
+        try:
+            r["load_mbps"] = json.loads(out)["end"]["sum_received"]["bits_per_second"] / 1e6
+        except Exception:
+            r["load_mbps"] = None
+        return r
+    finally:
+        cli.stop()
+        srv.stop()
+        for p in procs:
+            p.kill()
+            p.wait()
+        sh(f"ip netns pids {PQS} | xargs -r kill", check=False)
+        time.sleep(0.3)
+
+
 DEFAULT_VARIANTS = ["old-libpcap", "old", "new-libpcap", "new"]
 
 
@@ -506,9 +551,9 @@ def main():
         "multi": [(4, 8)],
         "prod": [(8, 8)],
     }
-    if suite.startswith(("lat:", "fetch:")):
+    if suite.startswith(("lat:", "fetch:", "page:")):
         kind, net_name = suite.split(":")
-        run = latency_run if kind == "lat" else fetch_run
+        run = {"lat": latency_run, "fetch": fetch_run, "page": page_run}[kind]
         net = setup_net(**nets[net_name])
         out = open(f"{W}/results-{kind}-{net_name}-{time.strftime('%H%M%S')}.jsonl", "w")
         for rep in range(reps):
