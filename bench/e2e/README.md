@@ -262,6 +262,40 @@ up to 256 at both ends and drops those older than 40 ms
   nothing after the start, but its median one-way delay is 114 instead of
   46 ms, because the stream delivers in order (1 run, base).
 
+## Everything since alpha.25 together
+
+Measured 2026-12-24 on one machine with nothing else running, alpha.25 against
+this branch on both ends, windows of 8192, 8 connections. Medians, 2-3 runs per
+order, both orders:
+
+| link | | alpha.25 | new |
+|---|---|---:|---:|
+| 30 Mbit/s | page next to 24 uploads | 5.0 s | 0.9 s |
+| | page next to 24 downloads | 4.3 s | 1.7 s |
+| | echo p50 next to 8 downloads | 415 ms | 218 ms |
+| | echo p50 next to 8 uploads | 485 ms | 223 ms |
+| | 3 MB next to 4 downloads (few samples) | 8.4 s | 3.3 s |
+| | 3 MB next to 1 download | 1.78 s | 2.09 s |
+| 700 Mbit/s | 300 KB alone | 183 ms | 110 ms |
+| | 3 MB next to 4 downloads | 545 ms | 283 ms |
+| | 8 streams up (10 runs) | 639 Mbit/s | 638 Mbit/s |
+
+- The one loss, 3 MB next to a single download on the slow link, comes with
+  placing streams by transfer rate or announcing the window early, not with the
+  later changes.
+- Sessions that carried light traffic for 12 minutes, with a speed test every
+  minute, kept their speed on both links.
+- An old client with a new server is no worse than two old ends, except for the
+  median of 3 MB next to 8 downloads (about 1.1 s instead of 0.7).
+- Bursty links (`path-slot`, `path-jitter`) vary too much to tell a difference.
+- Windows of 16384 with `streambuf` 32 MiB: one stream at 0.5% loss 381 -> 571
+  Mbit/s, no change without loss. Downloads that nobody reads take memory on
+  the receiving end: 8, 32 and 64 of them 181, 544 and 1011 MB, with the larger
+  settings 313, 1079 and 1404 MB.
+- Not combined: letting startup go on behind a short queue
+  (`exp/02-cold-start`) resends 36% in `TestRateSlowLineWaitsLittle` together
+  with the shorter send queue.
+
 ## Follow-up changes
 
 Measured the same way, each against the commit before it (median of 3
