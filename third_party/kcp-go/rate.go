@@ -13,7 +13,10 @@ package kcp
 // keeps their product in flight. Loss by itself does not slow it down. It
 // only affects the sender and does not change the wire format.
 
-import "slices"
+import (
+	"math"
+	"slices"
+)
 
 const (
 	rateCwndMin  = 32  // packets; sessions add up, and 8 of them share a slow home line
@@ -45,6 +48,9 @@ const (
 	ratePaceBurst = 10   // ms of sending that may be made up for at once
 	ratePaceMin   = 16   // packets that may always leave together
 	ratePaceWait  = 5    // ms until the next try when held back by pacing
+
+	rateQueueMin = 16      // packets that may always wait behind the window
+	rateFrameMin = 4 << 10 // bytes; smallest frame worth its overhead
 
 	rateQueueReserve = 128 // send queue slots left for ACKs and control packets
 
@@ -167,7 +173,22 @@ func (r *rateCtl) paced() bool { return r.pace > 0 && r.tokens < 1 }
 // queueLimit returns how many packets may wait behind the window. Anything
 // more only adds delay: the application's own queue can still reorder and
 // interleave data, this one cannot.
-func (r *rateCtl) queueLimit() int { return int(max(r.window()/4, 64)) }
+//
+// The minimum counts on slow lines, where a session sends a packet every few
+// ms. It must not be below ratePaceMin: the writer refills the queue only
+// after a flush, and a queue that runs dry while the window is open looks like
+// an application without enough data.
+func (r *rateCtl) queueLimit() int { return int(max(r.window()/4, rateQueueMin)) }
+
+// frameLimit returns how many bytes one write should hold at most. A write
+// goes into the queue as a whole, so on a slow path a long one delays the
+// other streams more than the queue does. On a fast path it takes no time.
+func (r *rateCtl) frameLimit(mss uint32) int {
+	if r.pace == 0 {
+		return math.MaxInt32
+	}
+	return int(min(max(r.pace*ratePaceBurst*float64(mss), rateFrameMin), math.MaxInt32))
+}
 
 // onFlush counts a window check, and whether it left room in the window
 // because there was no more data to send.

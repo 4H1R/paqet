@@ -53,6 +53,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"math"
 	"net"
 	"runtime"
 	"sync"
@@ -439,6 +440,17 @@ func (s *UDPSession) Read(b []byte) (n int, err error) {
 		case <-s.readEvent:
 		}
 	}
+}
+
+// WriteLimit returns how many bytes a Write should hold at most, so that data
+// of other streams written after it does not wait long. Larger writes work.
+func (s *UDPSession) WriteLimit() int {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if s.kcp.nocwnd != 2 {
+		return math.MaxInt32
+	}
+	return s.kcp.rate.frameLimit(s.kcp.mss)
 }
 
 func (s *UDPSession) writeBuffersLocked(v [][]byte) (int, bool) {

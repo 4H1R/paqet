@@ -292,3 +292,45 @@ func TestShaperKeepsFINAfterData(t *testing.T) {
 		}
 	}
 }
+
+// limitConn is a connection that asks for short writes.
+type limitConn struct {
+	writesConn
+	limit atomic.Int64
+}
+
+func (c *limitConn) WriteLimit() int { return int(c.limit.Load()) }
+
+// Frames follow the connection's limit as it changes, and never exceed the
+// configured size.
+func TestFramesFollowWriteLimit(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	go io.Copy(io.Discard, b)
+	conn := &limitConn{writesConn: writesConn{Conn: a}}
+	sess, err := Client(conn, testConfig(16<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	st, err := sess.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ limit, frames, largest int }{
+		{4096, 25, 4096}, {40000, 3, 40000}, {1 << 30, 2, 65535},
+	} {
+		conn.limit.Store(int64(c.limit))
+		conn.mu.Lock()
+		conn.writes = nil
+		conn.mu.Unlock()
+		if n, err := st.Write(make([]byte, 100000)); n != 100000 || err != nil {
+			t.Fatalf("limit %d: wrote %d bytes (%v)", c.limit, n, err)
+		}
+		conn.mu.Lock()
+		if n := len(conn.writes[0]) - headerSize; len(conn.writes) != c.frames || n != c.largest {
+			t.Errorf("limit %d: %d frames, the first of %d bytes, want %d of %d", c.limit, len(conn.writes), n, c.frames, c.largest)
+		}
+		conn.mu.Unlock()
+	}
+}

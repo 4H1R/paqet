@@ -876,6 +876,17 @@ func postFrame[T any](s *Session, f Frame, deadline <-chan T) error {
 	return sendWriteRequest(s, writeRequest{class: CLSCTRL, frame: f, seq: s.requestID.Add(1), urgent: true}, deadline)
 }
 
+// frameLimit returns the payload size for the next data frame: frameSize, or
+// less if the connection says that so much would hold up other streams.
+//
+// paqet patch: upstream always fills frames up to the configured size.
+func (s *Session) frameLimit(frameSize int) int {
+	if c, ok := s.conn.(interface{ WriteLimit() int }); ok {
+		return max(min(frameSize, c.WriteLimit()), 1)
+	}
+	return frameSize
+}
+
 // writeControlFrame queues a control frame and waits up to openCloseTimeout
 // for its write result.
 func (s *Session) writeControlFrame(f Frame) (n int, err error) {

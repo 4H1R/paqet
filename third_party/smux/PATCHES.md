@@ -41,4 +41,13 @@ the first 16 KB of each stream now go first. One request in nine is still taken
 from the other streams, so that many new streams cannot stop a transfer. The
 order within a stream is kept.
 
+## Frames as short as the connection asks for (`session.go`, `stream.go`)
+
+A frame goes out as a whole, so on a slow line one of 32 KB holds up the other
+streams of the session for a long time. If the connection has a method
+`WriteLimit() int`, data frames are no larger than what it returns, which may
+change from one frame to the next. The vendored kcp-go offers it: about 10 ms
+of sending, at least 4 KB. On a fast path frames stay as large as before;
+short frames everywhere would cost CPU time and speed.
+
 Tests: `paqet_test.go`.

@@ -807,7 +807,7 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 			bts := b[:n]
 			for len(bts) > 0 {
 				// Keep each frame within the configured maximum size.
-				size := min(len(bts), s.frameSize)
+				size := min(len(bts), s.sess.frameLimit(s.frameSize))
 				frame.data = bts[:size]
 
 				frame.early = frame.early && s.numWritten.Load() < earlyBytes

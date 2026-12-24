@@ -109,7 +109,8 @@ func simulate(t *testing.T, c simConfig) (res simResult) {
 			}
 			for i, f := range flows {
 				for !f.idle && f.snd.writable() {
-					f.snd.Send(chunk)
+					// As much as smux puts in one frame.
+					f.snd.Send(chunk[:min(len(chunk), f.snd.rate.frameLimit(f.snd.mss))])
 					f.snd.flush(IKCP_FLUSH_INCREMENTAL)
 				}
 				if now >= f.update { // like UDPSession.update
@@ -475,8 +476,37 @@ func TestRateBoundsWriteQueue(t *testing.T) {
 		}
 	}
 	simulate(t, c)
-	// One write may overshoot by its own size, 16 packets.
+	// One write may overshoot by its own size, up to 16 packets.
 	if queued/n > limit/n+16 || limit/n > c.wnd/4 {
 		t.Errorf("mean write queue %d packets, limit %d", queued/n, limit/n)
+	}
+}
+
+// On a slow line every packet that waits in a session is several ms of delay
+// for the streams that share it. The short queue must still keep the line
+// busy, also with ACKs that arrive in bursts.
+func TestRateSlowLineWaitsLittle(t *testing.T) {
+	t.Parallel()
+	for _, ackNoDelay := range []bool{true, false} {
+		c := helsinki()
+		c.wnd, c.ackNoDelay = 8192, ackNoDelay
+		c.link.rate, c.link.limit = 2.9, 580 // 30 Mbit/s, 200 ms of queue
+		c.warmup, c.ms = 10000, 20000
+		var waiting, n int
+		c.event = func(now int, _ *simLink, f []*simFlow) {
+			if now >= c.warmup {
+				for _, x := range f {
+					waiting += x.snd.snd_queue.Len() + min(16, x.snd.rate.frameLimit(x.snd.mss)/int(x.snd.mss))
+					n++
+				}
+			}
+		}
+		// Probing overflows the queue now and then; how much is resent for it
+		// varies a lot with small changes of the rate (0 to 17%).
+		check(t, simulate(t, c), 0.95, 0.20, 200)
+		// 64 packets and frames of 16 took 240 ms.
+		if ms := float64(waiting) / float64(n) / (c.link.rate / float64(c.flows)); ms > 140 {
+			t.Errorf("a new packet waits %.0f ms in its session", ms)
+		}
 	}
 }

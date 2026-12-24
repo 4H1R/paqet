@@ -25,8 +25,12 @@ this the window shrinks round after round and stays small. `sndwnd` and the peer
 With `nc = 2` only:
 
 - The write side blocks once the send queue holds a quarter of the window
-  (at least 64 segments), instead of when `sndwnd` segments wait. Waiting
-  data is delay for every stream that shares the session.
+  (at least 16 segments, as many as pacing always lets out together), instead
+  of when `sndwnd` segments wait. Waiting data is delay for every stream that
+  shares the session: 64 segments took 180 ms on one of 8 sessions of a
+  30 Mbit/s line.
+- `UDPSession.WriteLimit` tells smux how much a frame should hold at most,
+  about 10 ms of sending, because a frame is queued as a whole.
 - Packets are paced: the window leaves spread over most of a round trip, new
   data and resends alike, with at most 10 ms of sending at once. When a gap
   closes, thousands of packets of window can become free together. Sent as one
