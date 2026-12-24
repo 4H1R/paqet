@@ -491,6 +491,8 @@ def main():
         # The path between the two production servers: 90 ms, ~700 Mbit/s.
         "path": dict(delay_ms=45, rate="700mbit", limit=5000),
         "path-loss": dict(delay_ms=45, rate="700mbit", limit=5000, loss=0.5),
+        # Wi-Fi-like: delay varies by up to 15 ms, in order.
+        "path-jitter": dict(delay_ms=45, rate="700mbit", limit=5000, jitter_ms=15),
         "hel-loss": dict(delay_ms=58, rate="550mbit", limit=4500, loss=0.5),
         # A slow home line on the same path, with ~200 ms of queue.
         "slow": dict(delay_ms=58, rate="30mbit", limit=750),
