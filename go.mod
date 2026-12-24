@@ -27,3 +27,5 @@ require (
 )
 
 replace github.com/xtaci/kcp-go/v5 => ./third_party/kcp-go
+
+replace github.com/xtaci/smux => ./third_party/smux
