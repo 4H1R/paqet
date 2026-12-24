@@ -46,8 +46,12 @@ const (
 )
 
 const (
-	// Initial estimate of the peer's receive window.
-	initialPeerWindow = 262144
+	// Estimate of the peer's receive window until it announces one. The peer
+	// that opened a stream does so at once (see synFrames), so this matters
+	// for data sent by the opener and for peers without that patch.
+	//
+	// paqet patch: 1 MiB, upstream has 256 KiB.
+	initialPeerWindow = 1 << 20
 )
 
 const (

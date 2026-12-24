@@ -726,7 +726,7 @@ func (s *Session) sendLoop() {
 	})
 
 	if ok {
-		buf = make([]byte, headerSize)
+		buf = make([]byte, synFramesSize)
 		vec = make([][]byte, 2)
 	} else {
 		buf = make([]byte, (1<<16)+headerSize)
@@ -754,8 +754,14 @@ EVENT_LOOP:
 				binary.LittleEndian.PutUint16(buf[2:], uint16(len(request.frame.data)))
 				binary.LittleEndian.PutUint32(buf[4:], request.frame.sid)
 
-				// Write the header and payload separately when supported.
-				if len(vec) > 0 {
+				if request.frame.cmd == cmdSYN && s.config.Version == 2 {
+					n, err = s.conn.Write(synFrames(buf, s.config.MaxStreamBuffer))
+					if err == nil && n != synFramesSize {
+						err = io.ErrShortWrite
+					}
+					n = headerSize // a SYN carries no payload
+				} else if len(vec) > 0 {
+					// Write the header and payload separately when supported.
 					vec[0] = buf[:headerSize]
 					vec[1] = request.frame.data
 					n, err = bw.WriteBuffers(vec)
@@ -784,6 +790,25 @@ EVENT_LOOP:
 	s.writeClosed.Store(true)
 	// Publish the terminal write error before waking request waiters.
 	close(s.writeDone)
+}
+
+// synFramesSize is the size of what synFrames returns.
+const synFramesSize = headerSize + headerSize + szCmdUPD
+
+// synFrames appends a window update to the SYN header at the start of buf, to
+// go out in the same write.
+//
+// paqet patch: upstream announces the receive window only once the first data
+// was read. Until then the peer sends no more than its initial estimate, which
+// costs every larger download one more round trip.
+func synFrames(buf []byte, window int) []byte {
+	upd := buf[headerSize:synFramesSize]
+	copy(upd, buf[:headerSize]) // same version and stream
+	upd[1] = cmdUPD
+	binary.LittleEndian.PutUint16(upd[2:], szCmdUPD)
+	binary.LittleEndian.PutUint32(upd[headerSize:], 0) // nothing consumed yet
+	binary.LittleEndian.PutUint32(upd[headerSize+4:], uint32(window))
+	return buf[:synFramesSize]
 }
 
 // writeControlFrame queues a control frame and waits up to openCloseTimeout

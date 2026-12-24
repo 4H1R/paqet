@@ -207,7 +207,7 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	s.done = make(chan struct{})
 	s.readDone = make(chan struct{})
 	s.writeDone = make(chan struct{})                                 // Signals local write-side closure.
-	s.peerWindow = initialPeerWindow                                  // Initial peer receive window.
+	s.peerWindow = initialWindow(sess.config.MaxStreamBuffer)         // Initial peer receive window.
 	s.windowUpdateThreshold = uint32(sess.config.MaxStreamBuffer / 2) // Cached update threshold.
 	// Preallocate the receive ring to reduce allocations during data transfer.
 	s.bufferRing = newBufferRing(defaultBufferRingCapacity)
@@ -221,6 +221,13 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	runtime.AddCleanup(s, freeDeadline, s.writeDeadline)
 
 	return s
+}
+
+// initialWindow estimates the peer's receive window before it is known. Both
+// ends usually have the same settings, so a small own buffer suggests a small
+// one there too.
+func initialWindow(maxStreamBuffer int) uint32 {
+	return uint32(min(initialPeerWindow, max(maxStreamBuffer, 256<<10)))
 }
 
 func freeStream(s *stream) {

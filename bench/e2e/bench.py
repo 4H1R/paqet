@@ -265,7 +265,7 @@ IDLE_TIMES = (2, 30, 300)
 
 def latency_run(variant, net, conns, secs, rep):
     """Echo round-trip times through the tunnel, idle and during a download."""
-    binary, pcap = variant_of(variant)
+    client_bin, server_bin, pcap = variant_of(variant)
     cmac, smac = net
     here = os.path.dirname(os.path.abspath(__file__))
     sp, cp = write_configs(variant, cmac, smac, conns, [7000, 5201], pcap)
@@ -273,9 +273,9 @@ def latency_run(variant, net, conns, secs, rep):
     echo = subprocess.Popen(["ip", "netns", "exec", PQS, "python3", f"{here}/echo_server.py", "7000"])
     ip3 = subprocess.Popen(f"ip netns exec {PQS} iperf3 -s -B 127.0.0.1 -p 5201", shell=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    srv = Paqet(PQS, f"{BIN}/{binary}", sp, f"{LOGS}/{tag}-server.log")
+    srv = Paqet(PQS, f"{BIN}/{server_bin}", sp, f"{LOGS}/{tag}-server.log")
     time.sleep(0.5)
-    cli = Paqet(PQC, f"{BIN}/{binary}", cp, f"{LOGS}/{tag}-client.log")
+    cli = Paqet(PQC, f"{BIN}/{client_bin}", cp, f"{LOGS}/{tag}-client.log")
     probe = lambda s: json.loads(sh(f"ip netns exec {PQC} python3 {here}/latency_probe.py 7000 {s}"))
     try:
         if not wait_port(PQC, 7000) or not wait_port(PQC, 5201):
@@ -306,7 +306,7 @@ def fetch_run(variant, net, conns, secs, rep):
     """Completion times of downloads of a few sizes, with and without a bulk
     download next to them. idle_streams quiet connections stay open, as those
     of a browser or a phone do."""
-    binary, pcap = variant_of(variant)
+    client_bin, server_bin, pcap = variant_of(variant)
     cmac, smac = net
     here = os.path.dirname(os.path.abspath(__file__))
     sp, cp = write_configs(variant, cmac, smac, conns, [7000, 7001, 5201], pcap)
@@ -314,9 +314,9 @@ def fetch_run(variant, net, conns, secs, rep):
     procs = [subprocess.Popen(["ip", "netns", "exec", PQS, "python3", f"{here}/fetch.py", "serve", "7001"]),
              subprocess.Popen(f"ip netns exec {PQS} iperf3 -s -B 127.0.0.1 -p 5201", shell=True,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
-    srv = Paqet(PQS, f"{BIN}/{binary}", sp, f"{LOGS}/{tag}-server.log")
+    srv = Paqet(PQS, f"{BIN}/{server_bin}", sp, f"{LOGS}/{tag}-server.log")
     time.sleep(0.5)
-    cli = Paqet(PQC, f"{BIN}/{binary}", cp, f"{LOGS}/{tag}-client.log")
+    cli = Paqet(PQC, f"{BIN}/{client_bin}", cp, f"{LOGS}/{tag}-client.log")
     idle, bulk = os.environ.get("PQ_IDLE", "20"), int(os.environ.get("PQ_BULK", "1"))
     probe = lambda: json.loads(sh(f"ip netns exec {PQC} python3 {here}/fetch.py get 7001 {secs} {idle}"))
     try:
@@ -348,21 +348,25 @@ DEFAULT_VARIANTS = ["old-libpcap", "old", "new-libpcap", "new"]
 
 
 def variant_of(name):
-    """NAME[-pprof][-libpcap] -> binary paqet-NAME[-pprof] and pcap settings."""
-    binary = name.removesuffix("-libpcap")
-    return f"paqet-{binary}", {"backend": "libpcap"} if binary != name else None
+    """NAME[-pprof][-libpcap] -> client binary, server binary, pcap settings.
+
+    CLIENT+SERVER mixes two builds, to test that they work together.
+    """
+    names = name.removesuffix("-libpcap")
+    client, _, server = names.partition("+")
+    return f"paqet-{client}", f"paqet-{server or client}", {"backend": "libpcap"} if names != name else None
 
 
 def iperf_run(variant, net, conns, streams, reverse, secs, rep, profile=None):
-    binary, pcap = variant_of(variant)
+    client_bin, server_bin, pcap = variant_of(variant)
     cmac, smac = net
     ports = [5201]
     sp, cp = write_configs(variant, cmac, smac, conns, ports, pcap)
     tag = f"{variant}-c{conns}-P{streams}-{'down' if reverse else 'up'}-{rep}"
     env = {"PAQET_PPROF": "127.0.0.1:6060"} if profile else None
-    srv = Paqet(PQS, f"{BIN}/{binary}", sp, f"{LOGS}/{tag}-server.log", env)
+    srv = Paqet(PQS, f"{BIN}/{server_bin}", sp, f"{LOGS}/{tag}-server.log", env)
     time.sleep(0.5)
-    cli = Paqet(PQC, f"{BIN}/{binary}", cp, f"{LOGS}/{tag}-client.log", env)
+    cli = Paqet(PQC, f"{BIN}/{client_bin}", cp, f"{LOGS}/{tag}-client.log", env)
     ip3 = subprocess.Popen(f"ip netns exec {PQS} iperf3 -s -B 127.0.0.1 -p 5201", shell=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -423,7 +427,7 @@ def last_live_heap(log):
 
 def idle_run(variant, net, n, rep, heap=None):
     """RSS of both ends with n idle connections that each did one round trip."""
-    binary, pcap = variant_of(variant)
+    client_bin, server_bin, pcap = variant_of(variant)
     cmac, smac = net
     here = os.path.dirname(os.path.abspath(__file__))
     sp, cp = write_configs(variant, cmac, smac, 1, [7000], pcap)
@@ -432,9 +436,9 @@ def idle_run(variant, net, n, rep, heap=None):
     env = {"GODEBUG": "gctrace=1"}
     if heap:
         env["PAQET_PPROF"] = "127.0.0.1:6060"
-    srv = Paqet(PQS, f"{BIN}/{binary}", sp, f"{LOGS}/{tag}-server.log", env)
+    srv = Paqet(PQS, f"{BIN}/{server_bin}", sp, f"{LOGS}/{tag}-server.log", env)
     time.sleep(0.5)
-    cli = Paqet(PQC, f"{BIN}/{binary}", cp, f"{LOGS}/{tag}-client.log", env)
+    cli = Paqet(PQC, f"{BIN}/{client_bin}", cp, f"{LOGS}/{tag}-client.log", env)
     opener = None
     try:
         if not wait_port(PQC, 7000):
