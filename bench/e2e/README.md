@@ -211,6 +211,31 @@ average RTT of a round. It was faster on a link with 15 ms of jitter (310
 against 83 Mbit/s in one run, 137 against 98 in another), but resent 42%
 instead of 14% on a simulated slow link with jitter and a short queue.
 
+## Opening connections
+
+Measured 2026-12-24, `page:NET`: pages of 40 objects of 2-100 KB, 12 at a time,
+each on a new SOCKS connection. `new` opens streams without waiting and sends
+first data before bulk data (`third_party/smux/PATCHES.md`), `old` is the commit
+before. Median of 4 runs of 8-10 s, next to 24 bulk streams (three on every
+connection):
+
+| link | | old | new |
+|---|---|---:|---:|
+| 30 Mbit/s, uploads | first byte of a single request | 1,387 ms | 486 ms |
+| | whole page | 5,343 ms | 1,970 ms |
+| 30 Mbit/s, downloads | first byte of a single request | 1,051 ms | 487 ms |
+| | whole page | 4,376 ms | 2,319 ms |
+| 700 Mbit/s, uploads | whole page | 828 ms | 657 ms |
+| 700 Mbit/s, downloads | whole page | 765 ms | 630 ms |
+
+There is no difference with nothing else running (the first byte takes one round
+trip and 2 ms either way) or next to a single upload, which new streams avoid.
+Bulk throughput is unchanged.
+
+Tried and dropped: answering the SOCKS request first and waiting up to 3 ms for
+the application's first bytes, to send them in the opening packet. It was no
+faster (2,000 ms for the page next to 24 uploads on the slow link).
+
 ## Follow-up changes
 
 Measured the same way, each against the commit before it (median of 3
