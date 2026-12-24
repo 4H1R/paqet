@@ -23,9 +23,11 @@ bash bench/e2e/run_all.sh          # builds master and HEAD, ~45 minutes
 python3 bench/e2e/report.py --lan $PQBENCH_DIR/results-lan-single-*.jsonl ...
 ```
 
-Variants: `old` is the baseline build; `new` is the candidate with its
-defaults (AF_PACKET on Linux) and `new-libpcap` the candidate with
-`pcap.backend: libpcap`.
+Variants: `NAME` runs `bin/paqet-NAME` with its defaults (AF_PACKET on Linux),
+`NAME-libpcap` the same with `pcap.backend: libpcap`, `NAME-pprof` also saves
+CPU profiles, and `CLIENT+SERVER` mixes two builds. Several benches can run at
+the same time with different `PQ_LANE` and `PQBENCH_DIR`; compare CPU-bound
+runs (`lan`) alone.
 
 ## Results
 
@@ -148,10 +150,13 @@ window. On the plain veth pair with the default backend, the download went from
 about 1,380 to 1,960 Mbit/s: the old server overran its own capture buffer.
 
 An emulated link is not the Internet: these numbers have not been confirmed on
-a real path yet. `hel*` and `slow` runs need the `*-libpcap` variants. netem
-releases the transmit ring's slots while it still holds the packets, so the
-default backend would overwrite packets in flight and show losses that no real
-network has. Earlier `hel` results were wrong for that reason.
+a real path yet. netem releases the transmit ring's slots while it still holds
+the packets, so the default backend would overwrite packets in flight and show
+losses that no real network has. Earlier `hel` results were wrong for that
+reason, and the ones here used libpcap. Since 2026-12-24 the emulated hop
+copies every packet first (`xdp_copy.py`), so emulated links work with the
+default backend. Prefer it: on a server all sessions share one libpcap handle,
+which alone limits downloads to about 450 Mbit/s here.
 
 ## Larger windows, pacing, shared ACKs
 
@@ -180,6 +185,31 @@ trip, median of 2 runs of 6 s:
 - Old and new builds work together in both directions.
 - Virtual machines with a generic CPU model often have AES but no PCLMULQDQ;
   Go's AES-GCM then runs at about 60 MB/s. Check `/proc/cpuinfo`.
+
+## Small downloads
+
+Measured 2026-12-24, `fetch:NET` with windows of 8192, 16 MiB per stream and
+128 MiB per session. `old` is v1.0.0-alpha.25, `new` announces the stream
+window with the SYN (`third_party/smux/PATCHES.md`) and opens streams on the
+connection that transfers least. Median time from connect to the last byte, on
+700 Mbit/s and 90 ms round trip, 20 idle streams, 2 runs of 8 s:
+
+| | object | old | new |
+|---|---|---:|---:|
+| nothing else running | 10 KB | 92 ms | 92 ms |
+| | 300 KB | 183 ms | 110 ms |
+| | 3 MB | 224 ms | 203 ms |
+| next to 4 downloads | 10 KB | 131 ms | 102 ms |
+| | 300 KB | 264 ms | 110 ms |
+| | 3 MB | 576 ms | 274 ms |
+
+Bulk throughput is unchanged (635 Mbit/s down, 638 up, of at most ~641). The
+first change works with only one end updated.
+
+Tried and dropped: detecting a standing queue by the lowest instead of the
+average RTT of a round. It was faster on a link with 15 ms of jitter (310
+against 83 Mbit/s in one run, 137 against 98 in another), but resent 42%
+instead of 14% on a simulated slow link with jitter and a short queue.
 
 ## Follow-up changes
 
