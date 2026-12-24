@@ -17,8 +17,14 @@ const (
 
 var errNoConn = errors.New("client: no usable connection to server")
 
-// pick chooses the live connection with the fewest open streams. The scan
-// starts at a rotating offset so ties are spread round-robin. Connections the
+// busyPackets is the packet rate per second that weighs as much as an open
+// stream when a connection is picked, about 1 Mbit/s of data. Streams that are
+// open but quiet cost nothing, and there are many of them; one download fills
+// a whole connection, and whatever shares it has to queue behind its data.
+const busyPackets = 100
+
+// pick chooses the live connection with the least load: open streams, and what
+// they currently transfer. The scan starts at a rotating offset so ties are spread round-robin. Connections the
 // server went silent on are used only if all are: as apps give up on them they
 // have the fewest streams, and would draw every new one. If no live connection
 // exists, it returns the next slot so the caller redials it.
@@ -28,16 +34,16 @@ func (c *Client) pick() *timedConn {
 	start := c.next.Add(1) - 1
 
 	var best *timedConn
-	bestStreams, bestOK := 0, false
+	bestLoad, bestOK := 0, false
 	for i := range n {
 		tc := items[(start+i)%n]
 		conn := tc.current()
 		if conn == nil || conn.IsClosed() {
 			continue
 		}
-		s, ok := conn.NumStreams(), conn.Responsive()
-		if best == nil || ok && !bestOK || ok == bestOK && s < bestStreams {
-			best, bestStreams, bestOK = tc, s, ok
+		load, ok := conn.NumStreams()+conn.PacketRate()/busyPackets, conn.Responsive()
+		if best == nil || ok && !bestOK || ok == bestOK && load < bestLoad {
+			best, bestLoad, bestOK = tc, load, ok
 		}
 	}
 	if best == nil {

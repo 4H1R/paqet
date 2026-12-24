@@ -55,6 +55,12 @@ func (c *PacketConn) LastReceived() time.Time {
 	return time.Time{}
 }
 
+// ReceiveRate returns about how many payloads per second arrive currently.
+// Sent data counts too, by its acknowledgments.
+func (c *PacketConn) ReceiveRate() int {
+	return c.recv.recent.perSecond(time.Now().UnixNano())
+}
+
 // localAddr is the configured source address (IPv4 preferred) on cfg.Port.
 func localAddr(cfg *conf.Network) *Addr {
 	ip := net.IPv4zero

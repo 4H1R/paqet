@@ -16,6 +16,7 @@ type fakeConn struct {
 	silent  bool
 	refuse  atomic.Bool // refuse new streams while staying open, like smux ErrGoAway
 	streams int
+	packets int
 	opens   atomic.Int32
 }
 
@@ -37,6 +38,7 @@ func (f *fakeConn) Close() error                     { f.closed.Store(true); ret
 func (f *fakeConn) IsClosed() bool                   { return f.closed.Load() }
 func (f *fakeConn) Responsive() bool                 { return !f.silent }
 func (f *fakeConn) NumStreams() int                  { return f.streams }
+func (f *fakeConn) PacketRate() int                  { return f.packets }
 func (f *fakeConn) RTT() time.Duration               { return 0 }
 func (f *fakeConn) LocalAddr() net.Addr              { return nil }
 func (f *fakeConn) RemoteAddr() net.Addr             { return nil }
@@ -83,6 +85,21 @@ func TestPickAvoidsSilentConn(t *testing.T) {
 	busy.silent = true
 	if got := c.pick().current(); got != silent {
 		t.Fatal("with only silent connections, the least loaded one should be used")
+	}
+}
+
+func TestPickAvoidsConnWithDownload(t *testing.T) {
+	download := &fakeConn{streams: 1, packets: 8000}
+	quiet := &fakeConn{streams: 20, packets: 90}
+	c := &Client{conns: []*timedConn{slot(download, noDial), slot(quiet, noDial)}}
+	for range 4 {
+		if got := c.pick().current(); got != quiet {
+			t.Fatal("picked the connection that a download fills")
+		}
+	}
+	quiet.packets = 9000
+	if got := c.pick().current(); got != download {
+		t.Fatal("with only busy connections, the least loaded one should be used")
 	}
 }
 

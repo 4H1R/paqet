@@ -10,6 +10,42 @@ import (
 
 var errNoPayload = errors.New("socket: packet carries no payload")
 
+// recentCount counts events of about the last second. add may only be called
+// by one goroutine at a time.
+type recentCount struct {
+	slot      atomic.Int64 // the current period of recentPeriod
+	cur, prev atomic.Uint32
+}
+
+const recentPeriod = int64(500 * time.Millisecond)
+
+func (c *recentCount) add(now int64) {
+	slot := now / recentPeriod
+	if old := c.slot.Load(); slot != old {
+		prev := uint32(0)
+		if slot == old+1 {
+			prev = c.cur.Load()
+		}
+		c.prev.Store(prev)
+		c.cur.Store(0)
+		c.slot.Store(slot)
+	}
+	c.cur.Add(1)
+}
+
+// perSecond estimates the current rate. It may be off for a moment while a
+// new period starts.
+func (c *recentCount) perSecond(now int64) int {
+	const perSecond = int(int64(time.Second) / recentPeriod)
+	switch now/recentPeriod - c.slot.Load() {
+	case 0:
+		return perSecond * int(max(c.cur.Load(), c.prev.Load()))
+	case 1:
+		return perSecond * int(c.cur.Load())
+	}
+	return 0
+}
+
 // skippable reports whether a read error only means "nothing usable yet".
 func skippable(err error) bool { return err == errTimeout || err == errNoPayload }
 
@@ -27,6 +63,7 @@ type recvHandle struct {
 
 	closed atomic.Bool
 	last   atomic.Int64 // when the last payload arrived, Unix nanoseconds
+	recent recentCount
 }
 
 func newRecvHandle(src rxSource, port int) *recvHandle {
@@ -62,7 +99,9 @@ func (h *recvHandle) readLocked(use func([]byte, *Addr)) error {
 	if !decodeFrame(f, d) || d.dstPort != h.port || len(d.payload) == 0 {
 		return errNoPayload
 	}
-	h.last.Store(time.Now().UnixNano())
+	now := time.Now().UnixNano()
+	h.last.Store(now)
+	h.recent.add(now)
 	use(d.payload, h.addrs.get(d.srcIP, d.srcPort))
 	return nil
 }

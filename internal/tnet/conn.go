@@ -16,6 +16,9 @@ type Conn interface {
 	Responsive() bool
 	// NumStreams returns the number of streams currently open on the session.
 	NumStreams() int
+	// PacketRate returns about how many packets per second the session
+	// currently receives, 0 if unknown.
+	PacketRate() int
 	// RTT returns the transport's smoothed round-trip time estimate.
 	RTT() time.Duration
 	LocalAddr() net.Addr

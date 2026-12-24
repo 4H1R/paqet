@@ -341,3 +341,34 @@ type discardTx struct{}
 
 func (discardTx) write([]byte) error { return nil }
 func (discardTx) close()             {}
+
+func TestRecentCount(t *testing.T) {
+	var c recentCount
+	now := 1000 * recentPeriod
+	if got := c.perSecond(now); got != 0 {
+		t.Errorf("unused: %d per second, want 0", got)
+	}
+	for i := range int64(1000) { // 1000 per second for one second
+		c.add(now + i*int64(time.Millisecond))
+	}
+	now += int64(time.Second)
+	for _, s := range []struct {
+		after time.Duration
+		want  int
+	}{{-time.Millisecond, 1000}, {0, 1000}, {499 * time.Millisecond, 1000}, {500 * time.Millisecond, 0}, {time.Hour, 0}} {
+		if got := c.perSecond(now + int64(s.after)); got != s.want {
+			t.Errorf("%v after: %d per second, want %d", s.after, got, s.want)
+		}
+	}
+	// A new period starts out with the rate of the one before.
+	c.add(now)
+	if got := c.perSecond(now); got != 1000 {
+		t.Errorf("new period: %d per second, want 1000", got)
+	}
+	// Old counts do not come back after a pause.
+	now += 10 * recentPeriod
+	c.add(now)
+	if got := c.perSecond(now); got != 2 {
+		t.Errorf("after a pause: %d per second, want 2", got)
+	}
+}

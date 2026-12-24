@@ -52,6 +52,15 @@ func (c *Conn) Responsive() bool {
 	return c.PacketConn == nil || c.silence == 0 || time.Since(c.PacketConn.LastReceived()) < c.silence
 }
 
+// PacketRate implements tnet.Conn. Server sessions share one packet conn, so
+// it is only known on clients.
+func (c *Conn) PacketRate() int {
+	if c.PacketConn == nil {
+		return 0
+	}
+	return c.PacketConn.ReceiveRate()
+}
+
 func (c *Conn) RTT() time.Duration {
 	return time.Duration(c.UDPSession.GetSRTT()) * time.Millisecond
 }

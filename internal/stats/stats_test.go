@@ -21,6 +21,7 @@ type conn struct {
 func (c conn) RTT() time.Duration { return c.rtt }
 func (c conn) Responsive() bool   { return true }
 func (c conn) NumStreams() int    { return c.streams }
+func (c conn) PacketRate() int    { return 0 }
 func (c conn) IsClosed() bool     { return c.closed }
 func (c conn) RemoteAddr() net.Addr {
 	return nil
