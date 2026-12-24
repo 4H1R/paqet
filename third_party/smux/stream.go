@@ -896,6 +896,16 @@ func (s *Stream) CloseWrite() error {
 	return err
 }
 
+// Transferred returns how many bytes of data the stream has carried in both
+// directions, modulo 4 GiB.
+//
+// paqet patch: not in upstream.
+func (s *stream) Transferred() uint32 {
+	s.bufferLock.Lock()
+	defer s.bufferLock.Unlock()
+	return s.numRead + s.numWritten.Load()
+}
+
 // Close fully closes the stream (both read and write sides).
 func (s *stream) Close() error {
 	s.forcedClose.Store(true)

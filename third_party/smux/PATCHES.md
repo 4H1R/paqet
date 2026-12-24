@@ -50,4 +50,8 @@ change from one frame to the next. The vendored kcp-go offers it: about 10 ms
 of sending, at least 4 KB. On a fast path frames stay as large as before;
 short frames everywhere would cost CPU time and speed.
 
+## Bytes carried by a stream (`stream.go`)
+
+`Transferred` tells paqet whether a stream that closes was a bulk transfer.
+
 Tests: `paqet_test.go`.

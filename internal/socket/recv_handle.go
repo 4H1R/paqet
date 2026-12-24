@@ -46,6 +46,13 @@ func (c *recentCount) perSecond(now int64) int {
 	return 0
 }
 
+// reset forgets the counted events. A count that runs at the same time may
+// survive it, which does not matter for an estimate.
+func (c *recentCount) reset() {
+	c.prev.Store(0)
+	c.cur.Store(0)
+}
+
 // skippable reports whether a read error only means "nothing usable yet".
 func skippable(err error) bool { return err == errTimeout || err == errNoPayload }
 

@@ -371,4 +371,8 @@ func TestRecentCount(t *testing.T) {
 	if got := c.perSecond(now); got != 2 {
 		t.Errorf("after a pause: %d per second, want 2", got)
 	}
+	c.reset()
+	if got := c.perSecond(now); got != 0 {
+		t.Errorf("after reset: %d per second, want 0", got)
+	}
 }

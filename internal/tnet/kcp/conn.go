@@ -32,7 +32,7 @@ func (c *Conn) OpenStrm(first []byte) (tnet.Strm, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Strm{strm}, nil
+	return &Strm{Stream: strm, conn: c}, nil
 }
 
 func (c *Conn) AcceptStrm() (tnet.Strm, error) {
@@ -40,7 +40,7 @@ func (c *Conn) AcceptStrm() (tnet.Strm, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Strm{strm}, nil
+	return &Strm{Stream: strm, conn: c}, nil
 }
 
 func (c *Conn) IsClosed() bool  { return c.Session.IsClosed() }

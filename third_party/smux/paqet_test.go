@@ -334,3 +334,44 @@ func TestFramesFollowWriteLimit(t *testing.T) {
 		conn.mu.Unlock()
 	}
 }
+
+func TestTransferred(t *testing.T) {
+	a, b := net.Pipe()
+	cli, err := Client(a, testConfig(1<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	srv, err := Server(b, testConfig(1<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	st, err := cli.OpenStreamWith([]byte("12345"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := srv.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Write(make([]byte, 995)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(peer, make([]byte, 1000)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Write(make([]byte, 500)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(st, make([]byte, 500)); err != nil {
+		t.Fatal(err)
+	}
+	if c, s := st.Transferred(), peer.Transferred(); c != 1500 || s != 1500 {
+		t.Errorf("client counted %d bytes, server %d, want 1500", c, s)
+	}
+	st.Close()
+	if n := st.Transferred(); n != 1500 {
+		t.Errorf("%d bytes after Close, want 1500", n)
+	}
+}

@@ -66,6 +66,10 @@ func (c *PacketConn) ReceiveRate() int {
 	return c.recv.recent.perSecond(time.Now().UnixNano())
 }
 
+// ForgetReceiveRate starts ReceiveRate over, for when what was received is
+// known to have ended. Traffic that goes on shows up again within moments.
+func (c *PacketConn) ForgetReceiveRate() { c.recv.recent.reset() }
+
 // localAddr is the configured source address (IPv4 preferred) on cfg.Port.
 func localAddr(cfg *conf.Network) *Addr {
 	ip := net.IPv4zero
