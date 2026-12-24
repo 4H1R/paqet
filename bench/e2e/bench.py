@@ -13,6 +13,7 @@ bottleneck with a finite queue). Environment knobs:
   PQ_WND=1024          sndwnd/rcvwnd for PQ_PROFILE=prod (default 2048)
   PQ_STREAMBUF, PQ_SMUXBUF   smux buffers in bytes for PQ_PROFILE=prod
   PQ_NOCONGESTION=1    congestion setting for PQ_PROFILE=prod (default: the preset's)
+  PQ_LOAD=up           load lat: with uploads instead of downloads
   PQ_DIRS=down         directions to run (default up,down)
   PQ_SERVER_CPUS=2     pin the paqet server to these CPUs (taskset list)
   PQ_LANE=1            suffix of the namespace names, to run several benches at once
@@ -282,7 +283,7 @@ def latency_run(variant, net, conns, secs, rep):
             raise RuntimeError("client forward did not come up")
         time.sleep(1.5)
         r = {"variant": variant, "conns": conns, "rep": rep, "idle": probe(secs)}
-        load = subprocess.Popen(f"ip netns exec {PQC} iperf3 -c 127.0.0.1 -p 5201 -t {secs + 6} -P 8 -R -J",
+        load = subprocess.Popen(f"ip netns exec {PQC} iperf3 -c 127.0.0.1 -p 5201 -t {secs + 6} -P 8 {'' if os.environ.get('PQ_LOAD') == 'up' else '-R'} -J",
                                 shell=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         time.sleep(4)  # past slow start
         r["loaded"] = probe(secs)
@@ -501,6 +502,7 @@ def main():
     }
     cases = {
         "single": [(1, 1)],
+        "one": [(8, 1)],
         "multi": [(4, 8)],
         "prod": [(8, 8)],
     }
